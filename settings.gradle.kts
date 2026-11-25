@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "RemoteDroid"
-include(":device", ":controller")
+include(":core", ":device", ":controller")
