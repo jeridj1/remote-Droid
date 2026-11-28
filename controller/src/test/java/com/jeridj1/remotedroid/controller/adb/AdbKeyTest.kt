@@ -56,7 +56,9 @@ class AdbKeyTest {
         val n0inv = struct.int.toLong() and 0xFFFFFFFFL
         val n0 = key.publicKey.modulus.mod(BigInteger.ONE.shiftLeft(32)).toLong() and 0xFFFFFFFFL
 
-        val product = (n0inv * n0) % 0x1_0000_0000L
+        // n0 * n0inv ≡ -1 (mod 2^32). Both operands are 32-bit, so their product overflows a
+        // signed Long for about half of all keys; masking keeps the low 32 bits we care about.
+        val product = (n0inv * n0) and 0xFFFFFFFFL
         assertEquals(0xFFFFFFFFL, product)
     }
 
