@@ -25,11 +25,18 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # The ubuntu-latest image already ships the Android SDK (ANDROID_HOME),
+      # including platform 35 and build-tools 35.0.0, with licences accepted.
+      # Pulling the SDK in with a third-party action downloads command line tools
+      # from dl.google.com on every run and has been the only failing step, so
+      # these versions are checked locally instead.
+      - name: Verify Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          ls "$SDK/platforms" "$SDK/build-tools"
+          test -d "$SDK/platforms/android-35"          # compileSdk 35
+          test -f "$SDK/platform-tools/adb"
 
       - name: Run shared protocol tests
         run: gradle :core:test
