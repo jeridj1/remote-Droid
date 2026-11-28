@@ -28,13 +28,42 @@ Remote Droid is a two-app, owner-controlled remote administration project for a 
 
 ## Repository layout
 
-The intended project has two Android applications:
+Three modules:
 
-- `device/`: the companion/agent installed on the rooted Moto G Pure.
-- `controller/`: the owner-operated controller app for the S23 Ultra.
+- `core/`: plain Kotlin/JVM library. Wake-SMS verification, pairing, signed command
+  envelopes, replay guard and the session state machine. No Android APIs, fully unit-tested.
+- `device/`: the companion app installed on the rooted Moto G Pure. Receives the wake SMS,
+  authorizes the controller, and runs the root session scripts.
+- `controller/`: the owner-operated controller app for the S23 Ultra. Pairing, the signed
+  wake message, connection status and the action dashboard.
 
 Root-specific operations belong in a small, auditable device-side service. Network transport and command authorization must be separate from privileged command execution.
 
+## Build
+
+```sh
+# Gradle 8.9+, JDK 17, Android SDK with platform 35 and build-tools 35.0.0
+gradle :core:test :device:assembleDebug :controller:assembleDebug
+```
+
+Debug APKs land in `device/build/outputs/apk/debug/` and `controller/build/outputs/apk/debug/`.
+
 ## Status
 
-Initial requirements and architecture captured. Implementation has not yet been built or tested on the phone.
+Shared authentication, wake, session and command logic is implemented and unit-tested, and
+the controller talks to ellis over the session's authenticated ADB port: signed envelope in,
+`RD-RESP-1` answer out. Both apps build. Nothing has been installed or exercised on either
+phone yet.
+
+```sh
+gradle :core:test                       # 79 tests
+gradle :controller:testDebugUnitTest    # 20 tests (ADB transport included)
+```
+
+Read [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md) for the session flow,
+the security model, the owner's four platform decisions, and the checks that need a real
+phone (root scripts, the `app_process` verifier, ADB interface binding, capture).
+
+Ready to try it on the phones? [`docs/DEVICE_TEST.md`](docs/DEVICE_TEST.md) has the APK
+locations (including the GitHub Actions artifact), the provisioning order on ellis, pairing,
+the one-time ADB authorization prompt, and the on-device test list.

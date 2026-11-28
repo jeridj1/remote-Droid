@@ -1,0 +1,90 @@
+package com.jeridj1.remotedroid.device.root
+
+import android.content.Context
+import com.jeridj1.remotedroid.core.AuthorizedControllerStore
+import com.jeridj1.remotedroid.core.ControllerKey
+import com.jeridj1.remotedroid.core.Crypto
+
+/**
+ * Owns the root-side layout. Everything privileged lives under [ROOT_DIR] with 0700/0600
+ * permissions so the kid-facing side of the phone cannot read the wake secret or the keys.
+ */
+object DeviceSetup {
+
+    const val ROOT_DIR = "/data/adb/remotedroid"
+    const val SECRET_FILE = "$ROOT_DIR/wake.secret"
+    const val LOG_FILE = "$ROOT_DIR/session.log"
+    const val STATE_FILE = "$ROOT_DIR/session.state"
+
+    /**
+     * Mirror of the app-side pairing record, readable by the root-side command runner. The
+     * runner runs outside the app sandbox, so the active key has to live on the root side.
+     */
+    const val CONTROLLER_RECORD = "$ROOT_DIR/controller.active"
+
+    private val SCRIPTS = listOf("wake.sh", "session-stop.sh", "run-command.sh")
+
+    fun installScripts(context: Context): ShellResult {
+        val directoryResult = RootShell.run("mkdir -p $ROOT_DIR && chmod 700 $ROOT_DIR")
+        if (!directoryResult.ok) return directoryResult
+
+        for (name in SCRIPTS) {
+            val content = context.assets.open(name).bufferedReader().use { it.readText() }
+            val result = RootShell.writePrivateFile("$ROOT_DIR/$name", content, mode = "700")
+            if (!result.ok) return ShellResult(result.exitCode, "$name: ${result.output}")
+        }
+        return RootShell.run("ls -l $ROOT_DIR")
+    }
+
+    /** Returns the wake secret, creating it on first use. Empty array means "not readable". */
+    fun ensureSecret(): ByteArray {
+        val existing = readSecret()
+        if (existing.isNotEmpty()) return existing
+
+        val secret = Crypto.randomBytes(32)
+        val result = RootShell.writePrivateFile(
+            SECRET_FILE,
+            Crypto.base64(secret),
+            mode = "600"
+        )
+        if (!result.ok) return ByteArray(0)
+
+        // Read back so the app never claims a secret that did not land on disk.
+        val verify = readSecret()
+        return if (verify.contentEquals(secret)) verify else ByteArray(0)
+    }
+
+    /** Writes the wake secret chosen by the controller during pairing. */
+    fun writeSecret(secret: ByteArray): Boolean {
+        if (secret.size != 32) return false
+        val result = RootShell.writePrivateFile(SECRET_FILE, Crypto.base64(secret), mode = "600")
+        return result.ok && readSecret().contentEquals(secret)
+    }
+
+    fun readSecret(): ByteArray {
+        val raw = RootShell.readPrivateFile(SECRET_FILE).trim()
+        if (raw.isEmpty()) return ByteArray(0)
+        return try {
+            Crypto.unBase64(raw)
+        } catch (_: IllegalArgumentException) {
+            ByteArray(0)
+        }
+    }
+
+    /** Writes the active controller record the command runner authorizes against. */
+    fun writeControllerRecord(key: ControllerKey): Boolean {
+        val record = AuthorizedControllerStore.encodeRecord(key)
+        val result = RootShell.writePrivateFile(CONTROLLER_RECORD, record, mode = "600")
+        return result.ok && RootShell.readPrivateFile(CONTROLLER_RECORD).trim() == record
+    }
+
+    fun sessionState(): String {
+        val state = RootShell.readPrivateFile(STATE_FILE).trim()
+        return state.ifEmpty { "dormant" }
+    }
+
+    fun readLog(): String {
+        val result = RootShell.run("tail -n 25 $LOG_FILE", timeoutMs = 6_000)
+        return if (result.ok) result.output else ""
+    }
+}

@@ -32,7 +32,10 @@ jobs:
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Run shared protocol tests
-        run: gradle :core:testDebugUnitTest
+        run: gradle :core:test
+
+      - name: Run controller transport tests
+        run: gradle :controller:testDebugUnitTest
 
       - name: Assemble both applications
         run: gradle :device:assembleDebug :controller:assembleDebug

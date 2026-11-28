@@ -1,9 +1,25 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Wake trigger only. No internet permission is declared: the tunnel is brought up by
+         the root scripts, not by this app's process. -->
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+
+    <!-- Capture uses the platform's own flows: MediaProjection consent, a mediaProjection /
+         camera foreground service with its ongoing notification, and the privacy indicators
+         Android shows while the camera or screen is in use. None of that is suppressed. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+
+    <uses-feature
+        android:name="android.hardware.camera.any"
+        android:required="false" />
+
     <application
         android:allowBackup="false"
         android:label="Remote Droid Device"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -12,5 +28,41 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Draws nothing; exists only so the system consent dialog has an activity to
+             return to. Launched by the controller's screen.start request. -->
+        <activity
+            android:name=".capture.ScreenConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".capture.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".capture.CameraCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="camera" />
+
+        <!--
+          SMS_DELIVER can only be aborted by the app that holds the SMS role; SMS_RECEIVED is
+          delivered to every app with RECEIVE_SMS and is not abortable. The receiver handles
+          both, verifies the wake tag, and only ever aborts a message it authenticated.
+        -->
+        <receiver
+            android:name=".wake.SmsWakeReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_DELIVER" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
