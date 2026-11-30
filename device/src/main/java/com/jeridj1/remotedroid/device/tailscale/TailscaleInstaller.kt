@@ -34,16 +34,25 @@ object TailscaleInstaller {
     private const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
     private const val MIN_BINARY_BYTES = 8L * 1024 * 1024
 
+    private val RELEASE_TAG = Regex("^v?\\d+\\.\\d+\\.\\d+")
+
     data class Outcome(val ok: Boolean, val message: String)
 
     fun isSupported(): Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
 
-    /** Version reported by the installed daemon, or an empty string when it is not there. */
+    /**
+     * Version reported by the installed daemon, or an empty string when it is not there.
+     *
+     * `tailscaled --version` answers `1.104.7-tfb3b9b296-g0651cc45e` for an official release
+     * build, so the tag is reduced to its `1.104.7` prefix before it is compared.
+     */
     fun installedVersion(): String {
         val command = "[ -x ${DeviceSetup.BIN_DIR}/tailscaled ] && [ -x ${DeviceSetup.BIN_DIR}/tailscale ] && " +
             "${DeviceSetup.BIN_DIR}/tailscaled --version 2>/dev/null | head -n 1"
         val result = RootShell.run(command, timeoutMs = 15_000)
-        return if (result.ok) result.output.lineSequence().firstOrNull()?.trim().orEmpty() else ""
+        if (!result.ok) return ""
+        val first = result.output.lineSequence().firstOrNull()?.trim().orEmpty()
+        return RELEASE_TAG.find(first)?.value ?: first
     }
 
     /**
