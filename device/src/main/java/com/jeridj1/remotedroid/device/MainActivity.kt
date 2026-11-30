@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.widget.Button
@@ -22,17 +23,24 @@ import com.jeridj1.remotedroid.device.pairing.PairingHub
 import com.jeridj1.remotedroid.device.root.DeviceSetup
 import com.jeridj1.remotedroid.device.root.RootShell
 import com.jeridj1.remotedroid.device.session.SessionLauncher
+import com.jeridj1.remotedroid.device.tailscale.TailscaleInstaller
+import com.jeridj1.remotedroid.device.tailscale.TailscaleSetup
 import com.jeridj1.remotedroid.device.wake.WakeState
 
 /**
  * Setup and status screen on ellis. This activity never runs during a session: the session
  * itself is a root script with no UI, no notification and no service.
+ *
+ * Everything the owner used to do with `adb push` happens from here: root scripts, the wake
+ * secret, the Tailscale binaries, the one-time Tailscale sign-in, and the USB cable link.
  */
 class MainActivity : Activity() {
 
     private lateinit var state: WakeState
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
+    private var busy = false
+    private var loginDialogShown = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,16 +63,29 @@ class MainActivity : Activity() {
         }
         content.addView(statusView)
 
+        content.addView(action("One-tap setup") { oneTapSetup() })
+
+        content.addView(caption("Network — do one of these"))
+        content.addView(action("Install / repair Tailscale") { installTailscale() })
+        content.addView(action("Sign in to Tailscale (once)") { signInToTailscale() })
+        content.addView(action("USB cable link (start session)") { startUsbLink() })
+
+        content.addView(caption("Permissions and root"))
         content.addView(action("Request SMS permission") { requestSmsPermission() })
+        content.addView(action("Grant camera permission") { requestCameraPermission() })
         content.addView(action("Install root scripts") { installScripts() })
+
+        content.addView(caption("Identity and pairing"))
         content.addView(action("Set owner number") { editAllowedSender() })
-        content.addView(action("Set tailnet host") { editTailnetHost() })
+        content.addView(action("Set device name") { editNodeName() })
+        content.addView(action("Set controller address") { editTailnetHost() })
         content.addView(action("New pairing offer") { createOffer() })
         content.addView(action("Import controller pairing code") { importResponse() })
+
+        content.addView(caption("Capture and session"))
         content.addView(action("Close remote session") {
             runRoot { SessionLauncher.close() to "session stopped" }
         })
-        content.addView(action("Grant camera permission") { requestCameraPermission() })
         content.addView(action("Arm screen capture (consent)") { armScreenCapture() })
         content.addView(action("Stop capture") {
             stopService(Intent(this, com.jeridj1.remotedroid.device.capture.ScreenCaptureService::class.java))
@@ -88,10 +109,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        refresh()
+        if (!busy) refresh()
     }
 
+    // ------------------------------------------------------------------- status
+
     private fun refresh() {
+        if (busy) return
         statusView.text = "reading device state..."
         logView.text = ""
         Thread {
@@ -100,6 +124,9 @@ class MainActivity : Activity() {
             val controller = PairingHub.active(this)
             val session = DeviceSetup.sessionState()
             val log = DeviceSetup.readLog()
+            val tailscale = TailscaleInstaller.installedVersion()
+            val address = DeviceSetup.sessionIp()
+            val login = DeviceSetup.loginState()
             val smsGranted = checkSelfPermission(Manifest.permission.RECEIVE_SMS) ==
                 PackageManager.PERMISSION_GRANTED
             val cameraGranted = checkSelfPermission(Manifest.permission.CAMERA) ==
@@ -111,7 +138,10 @@ class MainActivity : Activity() {
                 appendLine("sms permission  ${if (smsGranted) "granted" else "not granted"}")
                 appendLine("camera perm ... ${if (cameraGranted) "granted" else "not granted"}")
                 appendLine("owner number .. ${state.allowedSenders.joinToString().ifEmpty { "(unset)" }}")
-                appendLine("tailnet host .. ${state.tailnetHost.ifEmpty { "(unset)" }}")
+                appendLine("device name ... ${state.nodeHostname}")
+                appendLine("tailscale ..... ${tailscale.ifEmpty { "not installed" }}")
+                appendLine("tailnet ....... ${address.ifEmpty { login.ifEmpty { "not signed in" } }}")
+                appendLine("controller addr ${state.tailnetHost.ifEmpty { "(unset — set it or sign in)" }}")
                 appendLine("device id ..... ${state.deviceId}")
                 appendLine("session ....... $session")
                 appendLine("last wake ..... ${state.lastEvent}")
@@ -125,6 +155,143 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+
+    // -------------------------------------------------------------------- setup
+
+    /** Everything that can be done without the owner reading a terminal, in one pass. */
+    private fun oneTapSetup() {
+        if (!begin("one-tap setup")) return
+        requestSmsPermission()
+        requestCameraPermission()
+        Thread {
+            val scripts = DeviceSetup.installScripts(this)
+            progress(if (scripts.ok) "root scripts installed" else "root scripts FAILED: ${scripts.output.take(300)}")
+            val secret = DeviceSetup.ensureSecret()
+            progress(if (secret.isNotEmpty()) "wake secret ready" else "wake secret FAILED (is root working?)")
+            progress(
+                if (DeviceSetup.writeHostname(state.nodeHostname)) {
+                    "device name written (${state.nodeHostname})"
+                } else {
+                    "device name could NOT be written"
+                }
+            )
+
+            val installed = TailscaleInstaller.installedVersion()
+            if (installed == TailscaleInstaller.VERSION) {
+                progress("tailscale $installed already installed")
+            } else {
+                val outcome = TailscaleInstaller.install(this) { progress(it) }
+                progress(outcome.message)
+            }
+
+            val address = DeviceSetup.sessionIp()
+            if (address.isNotEmpty()) {
+                progress("tailscale already signed in ($address)")
+                state.tailnetHost = address
+            } else {
+                progress("starting the one-time Tailscale sign-in")
+                progress(signInFlow())
+            }
+
+            val finalAddress = DeviceSetup.sessionIp()
+            if (finalAddress.isNotEmpty()) state.tailnetHost = finalAddress
+            progress("done — create a pairing offer when the controller is ready")
+            end()
+        }.start()
+    }
+
+    private fun installTailscale() {
+        if (!begin("installing tailscale")) return
+        Thread {
+            val outcome = TailscaleInstaller.install(this) { progress(it) }
+            progress(outcome.message)
+            end()
+        }.start()
+    }
+
+    private fun signInToTailscale() {
+        if (!begin("signing in to tailscale")) return
+        Thread {
+            progress(signInFlow())
+            val address = DeviceSetup.sessionIp()
+            if (address.isNotEmpty()) {
+                state.tailnetHost = address
+                progress("controller address set to $address")
+            }
+            end()
+        }.start()
+    }
+
+    /**
+     * Runs the bounded sign-in script and, while it waits, surfaces the login link the daemon
+     * prints. Returns the script's own last words.
+     */
+    private fun signInFlow(): String {
+        loginDialogShown = false
+        var result: String? = null
+        val worker = Thread {
+            result = TailscaleSetup.signIn().message
+        }
+        worker.start()
+        var shown = ""
+        while (worker.isAlive) {
+            val url = DeviceSetup.loginUrl()
+            if (url.isNotEmpty() && url != shown) {
+                shown = url
+                runOnUiThread { showLoginUrl(url) }
+            }
+            try {
+                Thread.sleep(1_000)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        worker.join(5_000)
+        return result.orEmpty()
+    }
+
+    private fun showLoginUrl(url: String) {
+        if (loginDialogShown) return
+        loginDialogShown = true
+        AlertDialog.Builder(this)
+            .setTitle("Approve the Tailscale sign-in")
+            .setMessage(
+                "Open this link (on either phone) and approve ellis. This is the only time it " +
+                    "is needed:\n\n$url"
+            )
+            .setPositiveButton("Open here") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                } catch (_: Exception) {
+                    copyToClipboard(url)
+                    toast("no browser here; link copied")
+                }
+            }
+            .setNeutralButton("Copy link") { _, _ ->
+                copyToClipboard(url)
+                toast("link copied")
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    /** The cable path: ellis offers a USB network, ADB listens on that interface only. */
+    private fun startUsbLink() {
+        if (!begin("starting the USB link")) return
+        Thread {
+            val result = TailscaleSetup.startUsbLink()
+            val address = TailscaleSetup.sessionIp()
+            if (result.ok && address.isNotEmpty()) {
+                state.tailnetHost = address
+                progress("controller address set to $address")
+            }
+            progress(result.message)
+            progress("The S23 must be the USB host; plug the cable in if you have not.")
+            end()
+        }.start()
+    }
+
+    // --------------------------------------------------------------- permissions
 
     private fun requestCameraPermission() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -150,9 +317,14 @@ class MainActivity : Activity() {
         runRoot {
             val result = DeviceSetup.installScripts(this)
             val secret = DeviceSetup.ensureSecret()
-            result to "scripts exit ${result.exitCode}; wake secret ${if (secret.isNotEmpty()) "ready" else "FAILED"}"
+            val host = DeviceSetup.writeHostname(state.nodeHostname)
+            result to "scripts exit ${result.exitCode}; wake secret " +
+                "${if (secret.isNotEmpty()) "ready" else "FAILED"}; device name " +
+                "${if (host) state.nodeHostname else "FAILED"}"
         }
     }
+
+    // ------------------------------------------------------------------ identity
 
     private fun editAllowedSender() {
         val input = EditText(this).apply {
@@ -177,18 +349,47 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun editTailnetHost() {
+    private fun editNodeName() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT
             hint = "ellis"
+            setText(state.nodeHostname)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Device name")
+            .setMessage("The name ellis registers with on the tailnet. Lowercase letters, digits and dashes.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val value = input.text.toString().trim().lowercase()
+                if (!value.matches(Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"))) {
+                    toast("Not a valid device name")
+                } else {
+                    state.nodeHostname = value
+                    Thread {
+                        DeviceSetup.writeHostname(value)
+                        runOnUiThread { refresh() }
+                    }.start()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun editTailnetHost() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            hint = "100.x.y.z"
             setText(state.tailnetHost)
         }
         AlertDialog.Builder(this)
-            .setTitle("Tailnet host")
-            .setMessage("Hostname the controller will dial once the tunnel is up.")
+            .setTitle("Controller address")
+            .setMessage(
+                "The address the controller dials. It is filled in automatically by the Tailscale " +
+                    "sign-in or the USB cable link; only set it by hand if you need to override that."
+            )
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
-                state.tailnetHost = input.text.toString()
+                state.tailnetHost = input.text.toString().trim()
                 refresh()
             }
             .setNegativeButton("Cancel", null)
@@ -202,7 +403,9 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("Pairing offer (copied)")
                 .setMessage(
-                    result.text + "\n\nValid for a few minutes, single use.\nFile: ${result.file.absolutePath}" +
+                    result.text + "\n\nController address: " +
+                        state.tailnetHost.ifEmpty { "(unset)" } +
+                        "\n\nValid for a few minutes, single use.\nFile: ${result.file.absolutePath}" +
                         "\n\nTransfer it to the S23 (adb pull) and import it there."
                 )
                 .setPositiveButton("Done", null)
@@ -235,19 +438,40 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // ------------------------------------------------------------------- helpers
+
+    private fun begin(label: String): Boolean {
+        if (busy) {
+            toast("still working on the previous step")
+            return false
+        }
+        busy = true
+        statusView.text = label
+        return true
+    }
+
+    private fun end() {
+        busy = false
+        runOnUiThread { refresh() }
+    }
+
+    private fun progress(message: String) = runOnUiThread {
+        if (message.isBlank()) return@runOnUiThread
+        val current = statusView.text?.toString().orEmpty()
+        statusView.text = if (current.isEmpty()) message else "$current\n$message"
+    }
+
     private fun runRoot(action: () -> Pair<com.jeridj1.remotedroid.device.root.ShellResult, String>) {
-        statusView.text = "working..."
+        if (!begin("working...")) return
         Thread {
             val message = try {
                 val (result, text) = action()
-                "${text}\n${result.output.take(600)}"
+                "$text\n${result.output.take(600)}"
             } catch (error: Exception) {
                 error.message ?: error.toString()
             }
-            runOnUiThread {
-                statusView.text = message
-                refresh()
-            }
+            runOnUiThread { statusView.text = message }
+            end()
         }.start()
     }
 
@@ -273,7 +497,7 @@ class MainActivity : Activity() {
         this.text = text
         textSize = 13f
         setTextColor(Color.parseColor("#8FA3B5"))
-        setPadding(0, 8, 0, 8)
+        setPadding(0, 24, 0, 4)
     }
 
     private fun action(label: String, onClick: () -> Unit) = Button(this).apply {

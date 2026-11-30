@@ -1,8 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Wake trigger only. No internet permission is declared: the tunnel is brought up by
+    <!-- Wake trigger, plus the one-time download of Tailscale's official release binaries
+         ("Install Tailscale" in the setup screen). The tunnel itself is still brought up by
          the root scripts, not by this app's process. -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Capture uses the platform's own flows: MediaProjection consent, a mediaProjection /
          camera foreground service with its ongoing notification, and the privacy indicators

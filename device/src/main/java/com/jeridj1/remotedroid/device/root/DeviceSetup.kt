@@ -16,13 +16,31 @@ object DeviceSetup {
     const val LOG_FILE = "$ROOT_DIR/session.log"
     const val STATE_FILE = "$ROOT_DIR/session.state"
 
+    /** Tailscale binaries installed by the app from Tailscale's official static release. */
+    const val BIN_DIR = "$ROOT_DIR/bin"
+
+    /** Optional reusable auth key; the app's one-time sign-in makes it unnecessary. */
+    const val AUTHKEY_FILE = "$ROOT_DIR/tailscale.authkey"
+
+    /** Node name passed to `tailscale up --hostname`. */
+    const val HOSTNAME_FILE = "$ROOT_DIR/hostname"
+
+    /** Tailnet address recorded by the sign-in script and by wake.sh. */
+    const val SESSION_IP_FILE = "$ROOT_DIR/session.ip"
+
+    /** Login link handed out by `tailscale up` while a sign-in is pending. */
+    const val LOGIN_URL_FILE = "$ROOT_DIR/login.url"
+
+    const val LOGIN_STATE_FILE = "$ROOT_DIR/login.state"
+
     /**
      * Mirror of the app-side pairing record, readable by the root-side command runner. The
      * runner runs outside the app sandbox, so the active key has to live on the root side.
      */
     const val CONTROLLER_RECORD = "$ROOT_DIR/controller.active"
 
-    private val SCRIPTS = listOf("wake.sh", "session-stop.sh", "run-command.sh")
+    private val SCRIPTS =
+        listOf("wake.sh", "session-stop.sh", "run-command.sh", "tailscale-signin.sh", "usb-link.sh")
 
     fun installScripts(context: Context): ShellResult {
         val directoryResult = RootShell.run("mkdir -p $ROOT_DIR && chmod 700 $ROOT_DIR")
@@ -83,8 +101,25 @@ object DeviceSetup {
         return state.ifEmpty { "dormant" }
     }
 
+    /** Writes the node name the root scripts pass to `tailscale up --hostname`. */
+    fun writeHostname(name: String): Boolean {
+        val clean = name.trim().lowercase()
+        if (!NODE_NAME.matches(clean)) return false
+        val result = RootShell.writePrivateFile(HOSTNAME_FILE, clean, mode = "600")
+        return result.ok && RootShell.readPrivateFile(HOSTNAME_FILE).trim() == clean
+    }
+
+    /** Address the controller should dial: the tailnet IP, or the USB cable's IP. */
+    fun sessionIp(): String = RootShell.readPrivateFile(SESSION_IP_FILE).trim()
+
+    fun loginUrl(): String = RootShell.readPrivateFile(LOGIN_URL_FILE).trim()
+
+    fun loginState(): String = RootShell.readPrivateFile(LOGIN_STATE_FILE).trim()
+
     fun readLog(): String {
         val result = RootShell.run("tail -n 25 $LOG_FILE", timeoutMs = 6_000)
         return if (result.ok) result.output else ""
     }
+
+    private val NODE_NAME = Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 }

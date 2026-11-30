@@ -284,11 +284,14 @@ class MainActivity : Activity() {
             log("$label: pair with ellis first")
             return
         }
-        if (store.sessionId.isEmpty() || !lastProbeReachable) {
-            log("$label: no session, wake ellis first")
-            toast("Wake ellis first")
+        if (!lastProbeReachable) {
+            log("$label: ellis is not reachable; wake it or start the USB link first")
+            toast("Wake ellis first, or start the USB link on ellis")
             return
         }
+        // The USB cable link starts the session on ellis without a wake SMS, so this app may
+        // not have reserved a session id yet. The envelope only needs one that stays stable.
+        if (store.sessionId.isEmpty()) store.startSession()
         val signed = sign(operation)
         if (signed == null) {
             log("$label: could not sign the request")
@@ -372,11 +375,12 @@ class MainActivity : Activity() {
             log("$label: pair with ellis first")
             return false
         }
-        if (store.sessionId.isEmpty() || !lastProbeReachable) {
-            log("$label: no session, wake ellis first")
-            toast("Wake ellis first")
+        if (!lastProbeReachable) {
+            log("$label: ellis is not reachable; wake it or start the USB link first")
+            toast("Wake ellis first, or start the USB link on ellis")
             return false
         }
+        if (store.sessionId.isEmpty()) store.startSession()
         return true
     }
 
@@ -405,8 +409,8 @@ class MainActivity : Activity() {
 
     private fun confirmCloseSession() {
         if (!store.isPaired) return
-        if (store.sessionId.isEmpty()) {
-            toast("No session to close")
+        if (!lastProbeReachable) {
+            toast("ellis is not reachable, so there is no session to close")
             return
         }
         AlertDialog.Builder(this)

@@ -5,7 +5,8 @@ Android 12) and the controller (S23 Ultra). The four owner decisions this build 
 recorded in [`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md) §4; the checks at the end
 are the same list as §8 there, in the order you will actually hit them.
 
-Nothing here reboots either phone. Every step is a one-shot command or a button.
+Nothing here reboots either phone and nothing needs a terminal on a computer. Every step is a
+button in the app on the phone.
 
 ## 1. Where the APKs are
 
@@ -33,51 +34,90 @@ different CI runs) produce *different* debug keys, so if Android answers
 com.jeridj1.remotedroid.device` / `…controller`). That costs a re-pair on ellis, so pick one
 source of APKs and stay with it for the whole test.
 
-## 2. Provision ellis (once)
+## 2. Provision ellis in one tap
 
-Install `device-debug.apk`, then open **Remote Droid** on the phone. Do these in order — the
-pairing offer carries the tailnet host, so it must be set first.
+Install `device-debug.apk`, open **Remote Droid** on ellis, and tap **One-tap setup**. Approve
+the two permission dialogs and the Magisk prompt (**Allow**, and remember the choice).
 
-| Step | Button | What it does |
-| --- | --- | --- |
-| 1 | **Request SMS permission** | Grants `RECEIVE_SMS`. Without it the wake SMS never reaches the receiver. |
-| 2 | **Grant camera permission** | Grants `CAMERA` for remote camera. Screen share does not use it. |
-| 3 | **Install root scripts** | Draws the Magisk prompt → **Allow** (and remember). Writes `/data/adb/remotedroid/{wake.sh,session-stop.sh,run-command.sh}` (0700) and creates `wake.secret` (0600). The status line must read `wake secret ... installed`. |
-| 4 | **Set owner number** | The S23's number in E.164 (`+1555…`). Only this number may wake ellis, and it is bound into the wake tag. |
-| 5 | **Set tailnet host** | The name ellis joins the tailnet as. `wake.sh` runs `tailscale up --hostname=ellis`, so this must be `ellis` or the MagicDNS name you actually gave it. The controller dials exactly this string. |
-| 6 | **New pairing offer** | Copies one single-use offer to the clipboard and writes `pairing-offer.txt`. Takes a few minutes to expire. |
+That one button does everything that used to be a terminal session:
+
+| Step | What happens |
+| --- | --- |
+| Permissions | Asks for `RECEIVE_SMS` and `CAMERA`. |
+| Root scripts | Writes `/data/adb/remotedroid/{wake.sh,session-stop.sh,run-command.sh,tailscale-signin.sh,usb-link.sh}` (0700) and creates `wake.secret` (0600). |
+| Device name | Writes `/data/adb/remotedroid/hostname` (`ellis` by default; change it with **Set device name**). |
+| Tailscale | Downloads Tailscale's official static arm64 release (`1.104.7`), checks its pinned SHA-256, unpacks `tailscaled` + `tailscale` and installs them into `/data/adb/remotedroid/bin` (0700). |
+| Sign-in | Starts the daemon once and shows the tailnet login link. Approve it, and the app records ellis's tailnet address as the controller address. |
+
+Everything it did is echoed into the status block, so a failed step is visible instead of
+silent. The status block is the source of truth:
+
+```
+root .......... Magisk su available
+wake secret ... installed (/data/adb/remotedroid/wake.secret)
+sms permission  granted
+camera perm ... granted
+owner number .. (unset)
+device name ... ellis
+tailscale ..... 1.104.7
+tailnet ....... 100.x.y.z
+controller addr 100.x.y.z
+```
+
+Two things it cannot do for you:
+
+- **Owner number** (**Set owner number**): the S23's number in E.164 (`+1555…`). Only this
+  number may wake ellis, and it is bound into the signed wake tag.
+- **Pairing**, in §4 below.
 
 Also grant root to the `shell` uid: **Magisk → Superuser →** find `shell` and allow it. The
 controller's commands arrive as `su` from `adbd`, i.e. as that uid; without it every command
 hangs on an approval dialog nobody is looking at.
 
-The status block at the top is the source of truth for steps 1–3 (`root`, `wake secret`,
-`sms permission`, `camera perm`, `owner number`, `tailnet host`).
+### If the Tailscale download is not wanted
 
-## 3. Tailscale files on ellis (once)
+`tailscale.authkey` is no longer required: the one-time sign-in is enough and `wake.sh` calls
+`tailscale up` without a key afterwards. If you prefer a reusable auth key (from
+<https://login.tailscale.com/admin/settings/keys>), put it in
+`/data/adb/remotedroid/tailscale.authkey` (0600) and the join stays silent even on a fresh
+state. **Install / repair Tailscale** re-downloads and reinstalls the binaries at any time;
+nothing needs `adb push`.
 
-The repo does **not** ship Tailscale binaries. `wake.sh` expects exactly three paths:
+## 3. Pick the network: Tailscale or a USB-C cable
 
-| Path | Contents |
-| --- | --- |
-| `/data/adb/remotedroid/bin/tailscaled` | arm64 `tailscaled` executable, mode 0700 |
-| `/data/adb/remotedroid/bin/tailscale` | arm64 `tailscale` CLI executable, mode 0700 |
-| `/data/adb/remotedroid/tailscale.authkey` | a reusable tailnet auth key, mode 0600 |
+### 3a. Tailscale (works from anywhere)
 
-Take the two executables from the Tailscale Android app's `arm64-v8a` native libraries (they
-are ordinary ELF binaries with a `.so` name) or from a Tailscale Magisk build, rename them as
-above, then:
+After the sign-in in §2 there is nothing else to do. Two things matter for a session to work:
 
-```sh
-adb push tailscaled /data/local/tmp/tailscaled
-adb push tailscale  /data/local/tmp/tailscale
-adb shell su -c 'mkdir -p /data/adb/remotedroid/bin && cp /data/local/tmp/tailscaled /data/local/tmp/tailscale /data/adb/remotedroid/bin/ && chmod 700 /data/adb/remotedroid/bin/*'
-adb shell su -c 'cat > /data/adb/remotedroid/tailscale.authkey && chmod 600 /data/adb/remotedroid/tailscale.authkey'
-# paste the key, then Ctrl-D
-```
+- **On ellis, disconnect the Tailscale app for the duration of a session.** Your own
+  `tailscaled` owns the same `100.64.0.0/10` routes, and two tunnels on the phone fight over
+  them. `wake.sh` notices and writes a `WARNING` line to `session.log` when the app's tunnel is
+  already up.
+- **On the S23, the Tailscale app must stay connected.** The controller dials a tailnet
+  address, so its own app is the way out.
 
-Without an auth key `wake.sh` falls back to interactive `tailscale up`, which prints a login
-URL into `session.log` and never finishes by itself — this design has no interactive login.
+The controller address is the tailnet *IP* (`100.x.y.z`), not a MagicDNS name, so it keeps
+working with MagicDNS off and cannot be confused with the Tailscale app's own node.
+
+### 3b. USB-C cable (no internet, no tunnel)
+
+The cable path makes ellis offer a USB network to the other phone and opens ADB on that
+interface only. On ellis: plug the cable, then tap **USB cable link (start session)**.
+
+- ellis reads the address the tethering service actually assigned (normally `192.168.42.129`)
+  and stores it as the controller address; the app shows it.
+- The S23 must be the USB **host**. If nothing appears within ~20 seconds the script says
+  `No USB network came up` and nothing else changes — that means the cable's role did not
+  come out right. A USB-C OTG adapter on the S23 end is the reliable version of this.
+- The cable link *is* the session: it sets `session.adb.tcp.port`, opens 5555 on the cable
+  interface, and **Close remote session** (or `session-stop.sh`) restores the phone's normal
+  USB functions (`mtp,adb`) and closes ADB again.
+- While the link is up the S23 gets its internet through ellis (that is what USB tethering
+  does). Turn the link off when you are done if that matters.
+
+Whichever link you use, the address is recorded in the pairing. **Pair while the link you
+intend to use is up** — to switch links later, create a new pairing offer on ellis and pair
+again.
 
 ## 4. Pair the controller (out of band, no network)
 
@@ -88,14 +128,14 @@ The offer and the response travel as text, never over a socket.
    `adb pull /sdcard/Android/data/com.jeridj1.remotedroid.device/files/pairing-offer.txt`.
 2. On the **S23**: install `controller-debug.apk`, open it, tap **Pair with ellis**.
    Paste the offer, then ellis's number, then *this* phone's number (it must be the same
-   number as step 4 on ellis). Tap **Create response**.
+   number as the owner number from §2). Tap **Create response**.
 3. The app copies an `RD-AUTH-1|…` code and shows it. Get that back to ellis.
 4. On **ellis**: **Import controller pairing code**, paste, **Authorize**. Expect
    `paired: SHA256:…`. This writes `wake.secret` and `/data/adb/remotedroid/controller.active`
    — if root is not working it says so instead of pretending.
 
-The controller now shows `ellis · <device id> · <tailnet host> · <number>` and the primary
-button becomes **Wake ellis**. Long-pressing that button forgets the pairing.
+The controller now shows `ellis · <device id> · <address> · <number>` and the primary button
+becomes **Wake ellis**. Long-pressing that button forgets the pairing.
 
 ## 5. The one-time ADB authorization
 
@@ -112,52 +152,66 @@ public half in `adb_keys` format can be derived from it, but the dialog is one t
 
 ## 6. Run the test
 
-On the S23, with Wi-Fi/data on and the Tailscale app signed in to the same tailnet:
+**Over Tailscale**, on the S23 with Wi-Fi/data on and the Tailscale app signed in:
 
 1. Tap **Wake ellis**. The app sends the signed SMS; ellis verifies sender + counter + HMAC,
    then runs `wake.sh` as root. Status goes `Waking` → `Connected` after the probe hits
-   `tailscale:5555` (takes a few seconds; tap **Re-check connection** if it lags).
+   `tailscale:5555` (a few seconds; the button becomes **Re-check connection**).
 2. The wake text `RD-WAKE-1 …` appears in the normal message thread on ellis. That is the
    accepted behaviour (§4.1) — delete it.
-3. Each tile is one signed command, and its dialog shows the raw `RD-RESP-1` body:
-   - **Apps** → running apps list.
-   - **ADB** → enables/confirms ADB.
-   - **Files** → shared-storage listing.
-   - **Hardware** → `/sys/bus/usb` listing.
-   - **Screen** → consent dialog once, then the live viewer (1 frame / 1.5 s). Closing the
-     viewer sends `screen.stop`.
-   - **Camera** → camera indicator, then the viewer; closing sends `camera.stop`.
-4. Long-press the status chip → **Close session** runs `session-stop.sh`: ADB back to
-   USB-only, tunnel down, firewall rules removed.
 
-To test the scripts before trusting the SMS path, run them by hand — this does not advance
-the app's wake counter, so a later real SMS with counter 1 still works:
+**Over the USB cable** there is no SMS: start the link in §3b, then open the controller and
+tap **Re-check connection**. When the chip says `Connected`, the tiles work; no wake message
+is sent.
+
+Then, either way, each tile is one signed command and its dialog shows the raw `RD-RESP-1`
+body:
+
+- **Apps** → running apps list.
+- **ADB** → enables/confirms ADB.
+- **Files** → shared-storage listing.
+- **Hardware** → `/sys/bus/usb` listing.
+- **Screen** → consent dialog once, then the live viewer (1 frame / 1.5 s). Closing the
+  viewer sends `screen.stop`.
+- **Camera** → camera indicator, then the viewer; closing sends `camera.stop`.
+
+Long-press the status chip → **Close session** runs `session-stop.sh`: ADB back to USB-only,
+tunnel down, firewall rules removed, USB functions restored.
+
+To test the scripts before trusting the SMS path, run them by hand — this does not advance the
+app's wake counter, so a later real SMS with counter 1 still works:
 
 ```sh
-adb shell su -c 'sh /data/adb/remotedroid/wake.sh 0'      # tunnel + adbd up
-adb shell su -c 'cat /data/adb/remotedroid/session.state' # -> active
+adb shell su -c 'sh /data/adb/remotedroid/wake.sh 0'      # tunnel up, adbd on 5555
+adb shell su -c 'cat /data/adb/remotedroid/session.ip'    # tailnet address
 adb shell su -c 'sh /data/adb/remotedroid/session-stop.sh'
 ```
 
 ## 7. What to look for, in order
 
-1. `su` from the app (**Install root scripts**) and from `adb shell` runs with no prompt
-   after the Magisk grant.
-2. `wake.sh` gives a tailnet address, and port 5555 answers from the S23 over the tailnet
-   but **not** from the LAN (`nc -z <ellis-lan-ip> 5555` from a laptop → refused/timeout).
-3. A tile answers with an `RD-RESP-1` block. This is the `app_process` check: if it prints
+1. `su` from the app (**One-tap setup**) and from `adb shell` runs with no prompt after the
+   Magisk grant.
+2. **Install / repair Tailscale** ends with `Tailscale 1.104.7 installed`, and
+   `/data/adb/remotedroid/bin/tailscaled --version` agrees.
+3. **Sign in to Tailscale** shows a `login.tailscale.com` link; after approving it the status
+   block shows a `100.x.y.z` address and the controller address matches it.
+4. `wake.sh` gives the same tailnet address, and port 5555 answers from the S23 over the
+   tailnet but **not** from the LAN (`nc -z <ellis-lan-ip> 5555` from a laptop →
+   refused/timeout).
+5. A tile answers with an `RD-RESP-1` block. This is the `app_process` check: if it prints
    `RD-EXIT:` with a Java error instead, the root runner cannot load the APK and the fallback
    in `IMPLEMENTATION_STATUS.md` §5 applies — tell me what it printed.
-4. Ordinary SMS still arrives normally; the wake SMS arrives too.
-5. A replayed wake SMS does nothing, a wake from another number does nothing, and a replayed
+6. Ordinary SMS still arrives normally; the wake SMS arrives too.
+7. A replayed wake SMS does nothing, a wake from another number does nothing, and a replayed
    command answers `DENIED: REPLAYED`.
-6. `session-stop.sh` leaves the phone as it was: `getprop service.adb.tcp.port` → `-1`, no
-   `tailscaled` process, no 5555 rules in `iptables -L INPUT -n`.
-7. The screen never turns on during steps 2, 3, 5 and 6, and nothing appears in the shade.
-8. Screen share: consent once after a boot, frames flow, screen-cast indicator visible only
-   while the viewer/service lives, gone after **screen.stop**.
-9. Camera: indicator on during capture only, frames arrive, `camera.stop` clears it.
-10. After a reboot none of it comes back on its own — no daemon, no service, no notification.
+8. `session-stop.sh` leaves the phone as it was: `getprop service.adb.tcp.port` → `-1`, no
+   `tailscaled` process, no 5555 rules in `iptables -L INPUT -n`, `getprop sys.usb.config`
+   back to `mtp,adb`.
+9. The screen never turns on during steps 4, 5, 7 and 8, and nothing appears in the shade.
+10. Screen share: consent once after a boot, frames flow, screen-cast indicator visible only
+    while the viewer/service lives, gone after **screen.stop**.
+11. Camera: indicator on during capture only, frames arrive, `camera.stop` clears it.
+12. After a reboot none of it comes back on its own — no daemon, no service, no notification.
 
 ## 8. When something fails
 
@@ -166,9 +220,22 @@ Everything on ellis is logged; nothing retries in the background.
 ```sh
 adb shell su -c 'tail -n 40 /data/adb/remotedroid/session.log'
 adb shell su -c 'cat /data/adb/remotedroid/session.state'        # dormant|waking|active|failed
+adb shell su -c 'cat /data/adb/remotedroid/login.state'          # pending|waiting|ok <ip>
+adb shell su -c 'cat /data/adb/remotedroid/login.url'
 adb shell su -c 'tail -n 40 /data/adb/remotedroid/tailscaled.log'
-adb shell su -c 'cat /sdcard/Android/data/com.jeridj1.remotedroid.device/files/frames/latest-screen.error'
+adb shell su -c 'tail -n 20 /data/adb/remotedroid/login.log'
+adb shell su -c 'ip -4 addr show'
 ```
+
+`session.state` tells you which half failed:
+
+| `session.state` | Meaning |
+| --- | --- |
+| `failed no-binaries` | `/data/adb/remotedroid/bin` is empty — **Install / repair Tailscale** |
+| `failed no-socket` | `tailscaled` did not start; read `tailscaled.log` |
+| `failed no-address` | The node needs a sign-in — **Sign in to Tailscale**, then wake again |
+| `failed no-tun` | The kernel has no `/dev/net/tun`; this build cannot host a tailnet interface |
+| `failed no-usb-address` | The cable's USB role did not come out right; try an OTG adapter on the S23 |
 
 The ellis app's own screen shows the last 25 log lines plus `session`, `last wake` and
 `wake counter`, which is usually enough to tell “SMS never arrived” (counter unchanged) from
@@ -176,6 +243,14 @@ The ellis app's own screen shows the last 25 log lines plus `session`, `last wak
 
 ## 9. Known gaps while testing
 
+- **Only arm64** is covered by the automatic Tailscale install (both phones are arm64). A
+  different ABI is refused with a clear message rather than installing the wrong binary.
+- The **USB-C cable path is untested**: whether two phones negotiate the host/device role on a
+  plain C-to-C cable depends on the phones. The script reads the address that actually came up
+  and fails loudly, but the cable itself is the variable.
+- The **controller address is fixed at pairing time**, so switching between Tailscale and the
+  cable means creating a new pairing offer.
+- The **Tailscale app on ellis must be disconnected during a session** (see §3a).
 - `files.push` still answers `UNSUPPORTED`; `network.connect`/`disconnect` are wrappers over
   the existing scripts; `hardware.usb.list` is a `/sys/bus/usb` read.
 - Screen capture needs one consent tap after each boot, with the ongoing MediaProjection

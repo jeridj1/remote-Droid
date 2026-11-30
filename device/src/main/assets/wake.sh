@@ -5,10 +5,13 @@
 # loop, no watchdog, no supervisor and no restart path: if a step fails it is logged and the
 # script exits so the owner can decide what to do next.
 #
-# Provisioning (one time, owner):
-#   /data/adb/remotedroid/bin/tailscaled      tailscale daemon binary
-#   /data/adb/remotedroid/bin/tailscale       tailscale CLI binary
-#   /data/adb/remotedroid/tailscale.authkey   auth key (0600) so the tailnet join is silent
+# Provisioning is done from the Remote Droid app on the phone, not by adb push:
+#   bin/tailscaled, bin/tailscale   "Install Tailscale" downloads Tailscale's official
+#                                   static arm64 release and installs it here (0700)
+#   tailscale.authkey               optional; a reusable auth key makes the join silent on a
+#                                   fresh state. After the app's one-time "Sign in to
+#                                   Tailscale" this file is not needed.
+#   hostname                        this phone's node name (default: ellis)
 #
 # Nothing here wakes the display, starts an activity, or shows a notification.
 
@@ -21,9 +24,13 @@ SOCK=$DIR/tailscaled.sock
 IFACE=tailscale0
 PORT=5555
 COUNTER="${1:-unknown}"
-TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+STAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+TSD=$DIR/bin/tailscaled
+TSC=$DIR/bin/tailscale
+HOST=$(cat "$DIR/hostname" 2>/dev/null | tr -d '\r\n')
+[ -n "$HOST" ] || HOST=ellis
 
-log() { echo "$TS wake[$COUNTER] $*" >> "$LOG"; }
+log() { echo "$STAMP wake[$COUNTER] $*" >> "$LOG"; }
 
 mkdir -p "$DIR" 2>/dev/null
 chmod 700 "$DIR" 2>/dev/null
@@ -36,16 +43,30 @@ fi
 echo "waking" > "$STATE"
 log "start"
 
-if [ ! -x "$DIR/bin/tailscaled" ]; then
-  log "missing $DIR/bin/tailscaled; aborting without restart"
-  echo "failed" > "$STATE"
+if [ ! -x "$TSD" ] || [ ! -x "$TSC" ]; then
+  log "missing tailscale binaries in $DIR/bin; open Remote Droid and tap 'Install Tailscale'"
+  echo "failed no-binaries" > "$STATE"
   exit 1
 fi
 
-"$DIR/bin/tailscaled" \
+if [ ! -e /dev/net/tun ]; then
+  log "no /dev/net/tun; this kernel cannot provide a tailnet interface"
+  echo "failed no-tun" > "$STATE"
+  exit 1
+fi
+
+# A connected Tailscale app on this phone owns the same 100.64/10 routes. Both tunnels up at
+# once fight over them, so say so in the log instead of leaving a mystery.
+if ip -4 addr show 2>/dev/null | grep -q 'inet 100\.'; then
+  log "WARNING a tailnet interface is already up (Tailscale app connected); stop it for this session"
+fi
+
+# --netfilter-mode=off: tailscaled must not touch Android's firewall, which this script owns.
+"$TSD" \
   --state="$DIR/tailscaled.state" \
   --socket="$SOCK" \
   --tun="$IFACE" \
+  --netfilter-mode=off \
   >> "$DIR/tailscaled.log" 2>&1 &
 echo $! > "$DIR/tailscaled.pid"
 log "tailscaled started pid $(cat "$DIR/tailscaled.pid")"
@@ -58,36 +79,38 @@ while [ $i -lt 15 ]; do
   i=$((i + 1))
 done
 if [ ! -S "$SOCK" ]; then
-  log "tailscaled socket never appeared; aborting"
-  echo "failed" > "$STATE"
+  log "tailscaled socket never appeared; aborting (see tailscaled.log)"
+  echo "failed no-socket" > "$STATE"
   exit 1
 fi
 
+# `tailscale up` blocks indefinitely when the node needs an interactive login, so it runs in
+# the background and this script only waits for an address. A kill afterwards is safe: the
+# daemon, not the client, holds the node.
+set -- --socket="$SOCK" up --hostname="$HOST" --accept-dns=false
 if [ -r "$DIR/tailscale.authkey" ]; then
-  AUTHKEY=$(cat "$DIR/tailscale.authkey")
-  "$DIR/bin/tailscale" --socket="$SOCK" up \
-    --authkey="$AUTHKEY" --hostname=ellis --accept-dns=false \
-    >> "$LOG" 2>&1
-else
-  # No auth key: the tailnet join needs an interactive login, which this design does not do.
-  "$DIR/bin/tailscale" --socket="$SOCK" up >> "$LOG" 2>&1
+  set -- "$@" --authkey="$(cat "$DIR/tailscale.authkey")"
 fi
+"$TSC" "$@" >> "$LOG" 2>&1 &
+UP=$!
 
 IP=""
 i=0
-while [ $i -lt 25 ]; do
-  IP=$("$DIR/bin/tailscale" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)
+while [ $i -lt 30 ]; do
+  IP=$("$TSC" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)
   [ -n "$IP" ] && break
   sleep 1
   i=$((i + 1))
 done
+kill $UP 2>/dev/null
 
 if [ -z "$IP" ]; then
-  log "no tailnet address; aborting"
-  echo "failed" > "$STATE"
+  log "no tailnet address; if login is required, open Remote Droid and tap 'Sign in to Tailscale'"
+  echo "failed no-address" > "$STATE"
   exit 1
 fi
 log "tailnet address $IP"
+echo "$IP" > "$DIR/session.ip"
 
 # ADB over TCP is reachable only through the tailnet interface. Every other interface is
 # explicitly dropped, including Wi-Fi and mobile data.

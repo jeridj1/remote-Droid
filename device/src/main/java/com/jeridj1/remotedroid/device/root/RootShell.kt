@@ -1,6 +1,7 @@
 package com.jeridj1.remotedroid.device.root
 
 import android.util.Base64
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 data class ShellResult(val exitCode: Int, val output: String) {
@@ -46,5 +47,33 @@ object RootShell {
     fun readPrivateFile(path: String): String {
         val result = run("cat $path", timeoutMs = 6_000)
         return if (result.ok) result.output else ""
+    }
+
+    /**
+     * Streams a local file into [path] through the root process instead of having root read
+     * the app's own storage. Used for the multi-megabyte Tailscale binaries, where the app's
+     * staging directory may not be readable from the `su` domain.
+     */
+    fun writeFileFrom(path: String, source: File, mode: String = "600"): ShellResult {
+        val directory = path.substringBeforeLast('/')
+        val staging = "$path.installing"
+        val command = "mkdir -p $directory && cat > $staging && chmod $mode $staging && mv $staging $path"
+        return try {
+            val process = ProcessBuilder(SU, "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            process.outputStream.use { output ->
+                source.inputStream().use { input -> input.copyTo(output, 256 * 1024) }
+            }
+            val text = process.inputStream.bufferedReader().use { it.readText() }
+            if (!process.waitFor(180, TimeUnit.SECONDS)) {
+                process.destroyForcibly()
+                ShellResult(-1, text.trim() + "\n(timed out)")
+            } else {
+                ShellResult(process.exitValue(), text.trim())
+            }
+        } catch (error: Exception) {
+            ShellResult(-1, error.message ?: error.toString())
+        }
     }
 }

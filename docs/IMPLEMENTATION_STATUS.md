@@ -4,7 +4,7 @@
 
 | Module | Platform | State |
 | --- | --- | --- |
-| `core` | plain Kotlin/JVM, no Android APIs | Built, 79 unit tests passing |
+| `core` | plain Kotlin/JVM, no Android APIs | Built, 86 unit tests passing |
 | `controller` | Android app for the S23 Ultra | 20 JVM unit tests passing (ADB transport included), APK builds |
 | `device` | Android app for ellis (`minSdk 31`, `targetSdk 32`) | APK builds, includes the screen and camera capture services; not yet run on the phone |
 
@@ -13,8 +13,9 @@ emulator. Both apps depend on it; nothing in it touches `android.*`.
 
 Verification actually performed in this environment:
 
-- `gradle :core:test` — 79 tests: crypto, envelope signing, authorization, replay, argument
-  contracts, command runner, response codec, pairing, wake-SMS, session lifecycle.
+- `gradle :core:test` — 86 tests: crypto, envelope signing, authorization, replay, argument
+  contracts, command runner, response codec, pairing, wake-SMS, session lifecycle, and the
+  Tailscale tar.gz reader (extraction, caps, truncation, SHA-256).
 - `gradle :controller:testDebugUnitTest` — 20 tests: ADB packet layout and checksums, the
   ADB RSA public-key struct (`n0inv`, `rr`, limb order), host-key token signatures, a full
   handshake and one shell command against a stand-in `adbd` on loopback, and the command
@@ -199,9 +200,12 @@ controller tap "Screen"
 
 - **`files.push`**, `network.connect`/`disconnect` beyond the scripts already present, and
   `hardware.usb.list` beyond a `/sys/bus/usb` read.
-- **Tailscale provisioning** on ellis: `tailscaled`/`tailscale` binaries at
-  `/data/adb/remotedroid/bin/` and an auth key at `/data/adb/remotedroid/tailscale.authkey`.
-  Manual, owner-supplied; the scripts are written against those paths.
+- **Tailscale provisioning is no longer a manual step.** The ellis app downloads Tailscale's
+  official static arm64 release (`1.104.7`, pinned by SHA-256), verifies it, unpacks
+  `tailscaled` + `tailscale` with a small tar.gz reader in `core`, and installs them into
+  `/data/adb/remotedroid/bin` as root. A one-time interactive sign-in records the tailnet
+  address, so no auth key is required; `tailscale.authkey` is still honoured if present.
+  Only arm64 phones are covered, and the download needs ellis to be online once.
 - **Loss-of-daemon alert SMS**: not implemented, by design. A watchdog that notices a dead
   process is itself an auto-restart mechanism.
 

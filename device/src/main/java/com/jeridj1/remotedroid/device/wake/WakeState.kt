@@ -26,10 +26,19 @@ class WakeState(context: Context) {
         }
         set(value) = prefs.edit().putString(KEY_DEVICE_ID, value).apply()
 
-    /** Tailnet hostname advertised in pairing offers, e.g. "ellis". */
+    /**
+     * Address the controller dials, advertised in pairing offers. Normally filled in for the
+     * owner: the tailnet address from the one-time Tailscale sign-in, or the USB cable's
+     * address when the session was started with the cable link.
+     */
     var tailnetHost: String
         get() = prefs.getString(KEY_TAILNET_HOST, "") ?: ""
         set(value) = prefs.edit().putString(KEY_TAILNET_HOST, value.trim()).apply()
+
+    /** Node name this phone registers with on the tailnet, e.g. "ellis". */
+    var nodeHostname: String
+        get() = prefs.getString(KEY_NODE_NAME, "ellis") ?: "ellis"
+        set(value) = prefs.edit().putString(KEY_NODE_NAME, value.trim().lowercase()).apply()
 
     var allowedSenders: Set<String>
         get() = prefs.getStringSet(KEY_SENDERS, emptySet())?.toSet().orEmpty()
@@ -67,6 +76,7 @@ class WakeState(context: Context) {
         const val KEY_DEVICE_ID = "device_id"
         const val KEY_SENDERS = "allowed_senders"
         const val KEY_TAILNET_HOST = "tailnet_host"
+        const val KEY_NODE_NAME = "node_name"
         const val KEY_COUNTER = "last_accepted_counter"
         const val KEY_LAST_EVENT = "last_event"
         const val KEY_LAST_IGNORED = "last_ignored"

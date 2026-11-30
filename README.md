@@ -55,8 +55,12 @@ the controller talks to ellis over the session's authenticated ADB port: signed 
 `RD-RESP-1` answer out. Both apps build. Nothing has been installed or exercised on either
 phone yet.
 
+Provisioning is in the app, not in a terminal: the ellis setup screen installs the root
+scripts, downloads and verifies Tailscale's official static binaries, does the one-time
+tailnet sign-in, and can bring the session up over a USB-C cable instead of Tailscale.
+
 ```sh
-gradle :core:test                       # 79 tests
+gradle :core:test                       # 86 tests
 gradle :controller:testDebugUnitTest    # 20 tests (ADB transport included)
 ```
 
