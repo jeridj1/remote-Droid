@@ -6,8 +6,9 @@
 # script exits so the owner can decide what to do next.
 #
 # Provisioning is done from the Remote Droid app on the phone, not by adb push:
-#   bin/tailscaled, bin/tailscale   "Install Tailscale" downloads Tailscale's official
-#                                   static arm64 release and installs it here (0700)
+#   bin/tailscaled, bin/tailscale   "Install / repair Tailscale" installs Tailscale's
+#                                   official static arm64 release from the copy bundled
+#                                   inside the app (0700)
 #   tailscale.authkey               optional; a reusable auth key makes the join silent on a
 #                                   fresh state. After the app's one-time "Sign in to
 #                                   Tailscale" this file is not needed.
@@ -44,7 +45,7 @@ echo "waking" > "$STATE"
 log "start"
 
 if [ ! -x "$TSD" ] || [ ! -x "$TSC" ]; then
-  log "missing tailscale binaries in $DIR/bin; open Remote Droid and tap 'Install Tailscale'"
+  log "missing tailscale binaries in $DIR/bin; open Remote Droid and tap 'Install / repair Tailscale'"
   echo "failed no-binaries" > "$STATE"
   exit 1
 fi

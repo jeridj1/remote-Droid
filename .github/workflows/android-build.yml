@@ -44,6 +44,24 @@ jobs:
       - name: Run controller transport tests
         run: gradle :controller:testDebugUnitTest
 
+      # The Tailscale daemon travels inside the device APK, so the phone never downloads
+      # anything while it is being set up. The archive is fetched here instead, pinned by the
+      # same version and SHA-256 the app verifies, which keeps a 36 MB binary out of the
+      # repository. Without this step a build still works and downloads at runtime instead.
+      - name: Bundle the Tailscale binaries into the APK
+        run: |
+          set -euo pipefail
+          INSTALLER=device/src/main/java/com/jeridj1/remotedroid/device/tailscale/TailscaleInstaller.kt
+          ASSETS=device/src/main/assets
+          VERSION=$(grep -oE 'const val VERSION = "[^"]+"' "$INSTALLER" | head -n 1 | cut -d'"' -f2)
+          SHA=$(grep -oE 'const val SHA256 = "[0-9a-f]{64}"' "$INSTALLER" | head -n 1 | cut -d'"' -f2)
+          test -n "$VERSION" && test -n "$SHA"
+          NAME="tailscale_${VERSION}_arm64.tgz"
+          mkdir -p "$ASSETS"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$ASSETS/$NAME" "https://pkgs.tailscale.com/stable/$NAME"
+          echo "$SHA  $ASSETS/$NAME" | sha256sum -c -
+          ls -l "$ASSETS/$NAME"
+
       - name: Assemble both applications
         run: gradle :device:assembleDebug :controller:assembleDebug
 
@@ -54,3 +72,4 @@ jobs:
           path: |
             device/build/outputs/apk/debug/*.apk
             controller/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

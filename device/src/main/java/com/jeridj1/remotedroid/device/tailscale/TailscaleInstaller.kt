@@ -31,6 +31,13 @@ object TailscaleInstaller {
     private const val DOWNLOAD_URL = "https://pkgs.tailscale.com/stable/$ARCHIVE_NAME"
     private const val SHA256 = "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
 
+    /**
+     * The same archive, bundled into the APK's assets by the CI build so that installing on
+     * the phone needs no network at all. A local build without the asset falls back to the
+     * pinned download below.
+     */
+    private const val BUNDLED_ASSET = ARCHIVE_NAME
+
     private const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
     private const val MIN_BINARY_BYTES = 8L * 1024 * 1024
 
@@ -39,6 +46,14 @@ object TailscaleInstaller {
     data class Outcome(val ok: Boolean, val message: String)
 
     fun isSupported(): Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+
+    /** True when this APK carries the archive in its assets (the CI build does). */
+    fun hasBundledArchive(context: Context): Boolean = try {
+        context.assets.open(BUNDLED_ASSET).close()
+        true
+    } catch (_: IOException) {
+        false
+    }
 
     /**
      * Version reported by the installed daemon, or an empty string when it is not there.
@@ -79,13 +94,18 @@ object TailscaleInstaller {
         val archive = File(staging, ARCHIVE_NAME)
         return try {
             staging.mkdirs()
-            onProgress("downloading $ARCHIVE_NAME (about 36 MB)")
-            download(archive) { read, total ->
-                if (total > 0) {
-                    onProgress("downloaded ${megabytes(read)} of ${megabytes(total)} MB")
-                } else {
-                    onProgress("downloaded ${megabytes(read)} MB")
+            val source = if (hasBundledArchive(context)) {
+                onProgress("unpacking the Tailscale binaries that ship inside this app")
+                copyBundled(context, archive) { read, total ->
+                    reportTransfer("unpacked", read, total, onProgress)
                 }
+                "the copy bundled in this app"
+            } else {
+                onProgress("this build has no bundled copy; downloading $ARCHIVE_NAME (about 36 MB)")
+                download(archive) { read, total ->
+                    reportTransfer("downloaded", read, total, onProgress)
+                }
+                "pkgs.tailscale.com"
             }
 
             onProgress("checking the pinned SHA-256")
@@ -93,8 +113,8 @@ object TailscaleInstaller {
             if (digest != SHA256) {
                 return Outcome(
                     false,
-                    "The download did not match the pinned checksum, so nothing was installed. " +
-                        "Expected $SHA256, got $digest."
+                    "The archive from $source did not match the pinned checksum, so nothing was " +
+                        "installed. Expected $SHA256, got $digest."
                 )
             }
 
@@ -151,7 +171,7 @@ object TailscaleInstaller {
             if (version != VERSION) {
                 return Outcome(false, "Installed, but the daemon reports '$version' instead of $VERSION.")
             }
-            Outcome(true, "Tailscale $VERSION installed in ${DeviceSetup.BIN_DIR}.")
+            Outcome(true, "Tailscale $VERSION installed in ${DeviceSetup.BIN_DIR} (from $source).")
         } catch (error: Exception) {
             Outcome(false, "${error.javaClass.simpleName}: ${error.message}")
         } finally {
@@ -165,6 +185,37 @@ object TailscaleInstaller {
         val license = context.assets.open("tailscale-LICENSE.txt").bufferedReader().use { it.readText() }
         RootShell.writePrivateFile("${DeviceSetup.BIN_DIR}/TAILSCALE-LICENSE", license, mode = "600")
         RootShell.writePrivateFile("${DeviceSetup.BIN_DIR}/VERSION", VERSION, mode = "600")
+    }
+
+    /** Copies the archive out of the APK. Used instead of [download] whenever it is present. */
+    private fun copyBundled(context: Context, target: File, onProgress: (Long, Long) -> Unit) {
+        context.assets.open(BUNDLED_ASSET).use { input ->
+            FileOutputStream(target).use { output ->
+                val buffer = ByteArray(128 * 1024)
+                var readTotal = 0L
+                var reported = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    readTotal += read
+                    if (readTotal > MAX_ARCHIVE_BYTES) throw IOException("bundled archive over the size cap")
+                    if (readTotal - reported >= 4L * 1024 * 1024) {
+                        reported = readTotal
+                        onProgress(readTotal, 0)
+                    }
+                }
+                onProgress(readTotal, readTotal)
+            }
+        }
+    }
+
+    private fun reportTransfer(verb: String, read: Long, total: Long, onProgress: (String) -> Unit) {
+        if (total > 0) {
+            onProgress("$verb ${megabytes(read)} of ${megabytes(total)} MB")
+        } else {
+            onProgress("$verb ${megabytes(read)} MB")
+        }
     }
 
     private fun download(archive: File, onProgress: (Long, Long) -> Unit) {

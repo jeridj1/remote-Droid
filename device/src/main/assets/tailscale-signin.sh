@@ -36,7 +36,7 @@ rm -f "$URLFILE"
 if [ ! -x "$TSD" ] || [ ! -x "$TSC" ]; then
   log "missing tailscale binaries in $DIR/bin"
   echo "failed no-binaries" > "$STATE"
-  echo "Missing Tailscale binaries. Tap 'Install Tailscale' first."
+  echo "Missing Tailscale binaries. Tap 'Install / repair Tailscale' first."
   exit 1
 fi
 

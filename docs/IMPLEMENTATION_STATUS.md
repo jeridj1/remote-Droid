@@ -200,12 +200,15 @@ controller tap "Screen"
 
 - **`files.push`**, `network.connect`/`disconnect` beyond the scripts already present, and
   `hardware.usb.list` beyond a `/sys/bus/usb` read.
-- **Tailscale provisioning is no longer a manual step.** The ellis app downloads Tailscale's
-  official static arm64 release (`1.104.7`, pinned by SHA-256), verifies it, unpacks
-  `tailscaled` + `tailscale` with a small tar.gz reader in `core`, and installs them into
-  `/data/adb/remotedroid/bin` as root. A one-time interactive sign-in records the tailnet
-  address, so no auth key is required; `tailscale.authkey` is still honoured if present.
-  Only arm64 phones are covered, and the download needs ellis to be online once.
+- **Tailscale provisioning is no longer a manual step.** The CI build fetches Tailscale's
+  official static arm64 release (`1.104.7`, pinned by SHA-256) and bundles it in the device
+  APK's assets, so the phone installs the daemon with no network at all: the app verifies the
+  pinned checksum, unpacks `tailscaled` + `tailscale` with a small tar.gz reader in `core`,
+  and installs them into `/data/adb/remotedroid/bin` as root. A one-time interactive sign-in
+  records the tailnet address, so no auth key is required and the Tailscale *app* is not
+  needed on ellis; `tailscale.authkey` is still honoured if present. A build without the
+  bundled asset (a local build) falls back to downloading the identical pinned file. Only
+  arm64 phones are covered, and the archive makes the device APK about 38 MB.
 - **Loss-of-daemon alert SMS**: not implemented, by design. A watchdog that notices a dead
   process is itself an auto-restart mechanism.
 

@@ -140,6 +140,14 @@ class MainActivity : Activity() {
                 appendLine("owner number .. ${state.allowedSenders.joinToString().ifEmpty { "(unset)" }}")
                 appendLine("device name ... ${state.nodeHostname}")
                 appendLine("tailscale ..... ${tailscale.ifEmpty { "not installed" }}")
+                appendLine(
+                    "binaries ...... " +
+                        if (TailscaleInstaller.hasBundledArchive(applicationContext)) {
+                            "bundled in this APK"
+                        } else {
+                            "downloaded on demand (this build has none)"
+                        }
+                )
                 appendLine("tailnet ....... ${address.ifEmpty { login.ifEmpty { "not signed in" } }}")
                 appendLine("controller addr ${state.tailnetHost.ifEmpty { "(unset — set it or sign in)" }}")
                 appendLine("device id ..... ${state.deviceId}")

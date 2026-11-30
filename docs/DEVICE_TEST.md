@@ -18,6 +18,9 @@ uploads them as one artifact:
 2. Scroll to **Artifacts** → download `remote-droid-debug-apks.zip`.
 3. Unzip it: `device-debug.apk` is for ellis, `controller-debug.apk` is for the S23.
 
+The device APK is about 38 MB because it carries the Tailscale daemon inside it, so ellis
+never downloads anything while you set it up. The controller APK is about 1 MB.
+
 **From a local build.**
 
 ```sh
@@ -27,6 +30,8 @@ gradle :device:assembleDebug :controller:assembleDebug
 ```
 
 Install with `adb install -r device-debug.apk` and `adb install -r controller-debug.apk`.
+A local build has no copy of the archive (it is fetched by CI, not committed), so that APK
+falls back to downloading the same pinned file once during setup.
 
 These are debug builds signed with a debug keystore. Two different machines (and two
 different CI runs) produce *different* debug keys, so if Android answers
@@ -46,7 +51,7 @@ That one button does everything that used to be a terminal session:
 | Permissions | Asks for `RECEIVE_SMS` and `CAMERA`. |
 | Root scripts | Writes `/data/adb/remotedroid/{wake.sh,session-stop.sh,run-command.sh,tailscale-signin.sh,usb-link.sh}` (0700) and creates `wake.secret` (0600). |
 | Device name | Writes `/data/adb/remotedroid/hostname` (`ellis` by default; change it with **Set device name**). |
-| Tailscale | Downloads Tailscale's official static arm64 release (`1.104.7`), checks its pinned SHA-256, unpacks `tailscaled` + `tailscale` and installs them into `/data/adb/remotedroid/bin` (0700). |
+| Tailscale | Unpacks the official static arm64 release (`1.104.7`) that ships inside the APK, checks its pinned SHA-256, and installs `tailscaled` + `tailscale` into `/data/adb/remotedroid/bin` (0700). No download, and no Tailscale app needed on ellis. |
 | Sign-in | Starts the daemon once and shows the tailnet login link. Approve it, and the app records ellis's tailnet address as the controller address. |
 
 Everything it did is echoed into the status block, so a failed step is visible instead of
@@ -74,14 +79,19 @@ Also grant root to the `shell` uid: **Magisk → Superuser →** find `shell` an
 controller's commands arrive as `su` from `adbd`, i.e. as that uid; without it every command
 hangs on an approval dialog nobody is looking at.
 
-### If the Tailscale download is not wanted
+### The Tailscale app is not needed on ellis
 
-`tailscale.authkey` is no longer required: the one-time sign-in is enough and `wake.sh` calls
+The Tailscale **app** plays no part in this build. The device APK carries Tailscale's own
+static `tailscaled` and `tailscale`, and **Install / repair Tailscale** re-runs the install
+into `/data/adb/remotedroid/bin` at any time; nothing needs `adb push` and nothing needs the
+app. If the app is still installed and signed in on ellis, disconnect it while a session runs
+(§3a) — two tunnels on one phone fight over the same routes.
+
+`tailscale.authkey` is not required either: the one-time sign-in is enough and `wake.sh` calls
 `tailscale up` without a key afterwards. If you prefer a reusable auth key (from
 <https://login.tailscale.com/admin/settings/keys>), put it in
 `/data/adb/remotedroid/tailscale.authkey` (0600) and the join stays silent even on a fresh
-state. **Install / repair Tailscale** re-downloads and reinstalls the binaries at any time;
-nothing needs `adb push`.
+state.
 
 ## 3. Pick the network: Tailscale or a USB-C cable
 
@@ -243,8 +253,12 @@ The ellis app's own screen shows the last 25 log lines plus `session`, `last wak
 
 ## 9. Known gaps while testing
 
-- **Only arm64** is covered by the automatic Tailscale install (both phones are arm64). A
-  different ABI is refused with a clear message rather than installing the wrong binary.
+- **Only arm64** is covered by the Tailscale install (both phones are arm64). A different ABI
+  is refused with a clear message rather than installing the wrong binary. The bundled archive
+  is 36 MB, which is why the device APK is about 38 MB — that is the entire cost of not
+  downloading on the phone.
+- **The controller still needs the Tailscale app on the S23** to reach a tailnet address (or use
+  the USB-C cable, which needs no tunnel at all). Only ellis is freed from the app.
 - The **USB-C cable path is untested**: whether two phones negotiate the host/device role on a
   plain C-to-C cable depends on the phones. The script reads the address that actually came up
   and fails loudly, but the cable itself is the variable.
