@@ -4,6 +4,7 @@ import android.content.Context
 import com.jeridj1.remotedroid.core.AuthorizedControllerStore
 import com.jeridj1.remotedroid.core.ControllerKey
 import com.jeridj1.remotedroid.core.Crypto
+import com.jeridj1.remotedroid.core.SmsWake
 
 /**
  * Owns the root-side layout. Everything privileged lives under [ROOT_DIR] with 0700/0600
@@ -88,6 +89,9 @@ object DeviceSetup {
             ByteArray(0)
         }
     }
+
+    /** Eight-character tag both phones show, so a secret mismatch is visible before a wake. */
+    fun secretFingerprint(): String = SmsWake.secretFingerprint(readSecret())
 
     /** Writes the active controller record the command runner authorizes against. */
     fun writeControllerRecord(key: ControllerKey): Boolean {

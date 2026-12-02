@@ -26,6 +26,9 @@ import com.jeridj1.remotedroid.device.session.SessionLauncher
 import com.jeridj1.remotedroid.device.tailscale.TailscaleInstaller
 import com.jeridj1.remotedroid.device.tailscale.TailscaleSetup
 import com.jeridj1.remotedroid.device.wake.WakeState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Setup and status screen on ellis. This activity never runs during a session: the session
@@ -41,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private var busy = false
     private var loginDialogShown = false
+    private var pendingSave: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,6 +64,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setPadding(0, 32, 0, 32)
             typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
         }
         content.addView(statusView)
 
@@ -100,8 +105,19 @@ class MainActivity : Activity() {
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setPadding(0, 16, 0, 0)
+            setTextIsSelectable(true)
         }
         content.addView(logView)
+
+        content.addView(caption("Take it off the phone"))
+        content.addView(action("Copy status and log") {
+            copyToClipboard(diagnosticsText())
+            toast("copied — paste it anywhere")
+        })
+        content.addView(action("Save status and log…") { saveText("diagnostics", diagnosticsText()) })
+        content.addView(action("Share status and log…") {
+            shareText("Remote Droid — ellis diagnostics", diagnosticsText())
+        })
 
         setContentView(ScrollView(this).apply { addView(content) })
         refresh()
@@ -120,7 +136,8 @@ class MainActivity : Activity() {
         logView.text = ""
         Thread {
             val root = RootShell.isRootAvailable()
-            val secret = DeviceSetup.readSecret().isNotEmpty()
+            val secretBytes = DeviceSetup.readSecret()
+            val secret = secretBytes.isNotEmpty()
             val controller = PairingHub.active(this)
             val session = DeviceSetup.sessionState()
             val log = DeviceSetup.readLog()
@@ -135,6 +152,7 @@ class MainActivity : Activity() {
             val summary = buildString {
                 appendLine("root .......... ${if (root) "Magisk su available" else "NOT available"}")
                 appendLine("wake secret ... ${if (secret) "installed (/data/adb/remotedroid/wake.secret)" else "missing"}")
+                appendLine("wake tag ...... ${SmsWake.secretFingerprint(secretBytes).ifEmpty { "(no secret)" }}")
                 appendLine("sms permission  ${if (smsGranted) "granted" else "not granted"}")
                 appendLine("camera perm ... ${if (cameraGranted) "granted" else "not granted"}")
                 appendLine("owner number .. ${state.allowedSenders.joinToString().ifEmpty { "(unset)" }}")
@@ -417,6 +435,12 @@ class MainActivity : Activity() {
                         "\n\nTransfer it to the S23 (adb pull) and import it there."
                 )
                 .setPositiveButton("Done", null)
+                .setNeutralButton("Share") { _, _ ->
+                    shareText("Remote Droid pairing offer", result.text)
+                }
+                .setNegativeButton("Save to file") { _, _ ->
+                    saveText("pairing", result.text + "\n")
+                }
                 .show()
         } catch (error: Exception) {
             toast(error.message ?: "could not create offer")
@@ -436,7 +460,11 @@ class MainActivity : Activity() {
             .setPositiveButton("Authorize") { _, _ ->
                 try {
                     val key = PairingHub.importResponse(this, input.text.toString())
-                    toast("paired: ${key.fingerprint}")
+                    val tag = DeviceSetup.secretFingerprint()
+                    toast(
+                        "paired: ${key.fingerprint}\nwake tag $tag — the controller must show " +
+                            "the same tag"
+                    )
                 } catch (error: Exception) {
                     toast(error.message ?: "pairing failed")
                 }
@@ -483,6 +511,65 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    /** Exactly what the screen shows, so a report needs no interpretation. */
+    private fun diagnosticsText(): String = buildString {
+        appendLine("Remote Droid — ellis diagnostics")
+        appendLine(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+        appendLine()
+        appendLine(statusView.text?.toString().orEmpty())
+        appendLine()
+        append("--- session log (last 25 lines) ---\n")
+        append(logView.text?.toString().orEmpty())
+    }
+
+    /** Writes [text] wherever the owner picks, Documents by default. No permission needed. */
+    private fun saveText(prefix: String, text: String) {
+        pendingSave = text
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "remotedroid-$prefix-$stamp.txt")
+        }
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_FILE)
+        } catch (_: Exception) {
+            pendingSave = null
+            copyToClipboard(text)
+            toast("no file picker here; copied instead")
+        }
+    }
+
+    private fun shareText(subject: String, text: String) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, subject)
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, subject))
+        } catch (_: Exception) {
+            copyToClipboard(text)
+            toast("no share target; copied instead")
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_SAVE_FILE) return
+        val text = pendingSave ?: return
+        pendingSave = null
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            toast("saved")
+        } catch (error: Exception) {
+            copyToClipboard(text)
+            toast("could not write the file (${error.message}); copied instead")
+        }
+    }
+
     private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Remote Droid pairing", text))
@@ -511,5 +598,9 @@ class MainActivity : Activity() {
     private fun action(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         setOnClickListener { onClick() }
+    }
+
+    private companion object {
+        const val REQUEST_SAVE_FILE = 20
     }
 }

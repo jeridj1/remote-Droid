@@ -54,6 +54,20 @@ object SmsWake {
     fun looksLikeWake(body: String?): Boolean = body?.trim()?.startsWith(PREFIX) == true
 
     /**
+     * Short human-comparable identifier for the wake secret. Both phones show the same eight
+     * characters after pairing. If they differ, the two sides hold different secrets and every
+     * wake is refused as BAD_PASSCODE, so the mismatch is visible without sending a message.
+     */
+    fun secretFingerprint(secret: ByteArray): String =
+        if (secret.isEmpty()) "" else Crypto.base32(Crypto.sha256(secret)).take(8)
+
+    /** "…4567" — enough to tell two numbers apart in the status screen. */
+    fun maskSender(raw: String?): String {
+        val normalized = normalizeE164(raw) ?: return "unknown number"
+        return "…" + normalized.takeLast(4)
+    }
+
+    /**
      * The only entry point the SMS receiver uses. [sender] must be the originating address
      * reported by the telephony stack, never a value taken from the message body.
      */
@@ -77,14 +91,14 @@ object SmsWake {
             return WakeDecision.Ignored(WakeIgnoreReason.UNAUTHORIZED_SENDER)
         }
 
+        if (wakeSecret.isEmpty()) return WakeDecision.Ignored(WakeIgnoreReason.NO_SECRET)
+
         val counter = match.groupValues[1].toLongOrNull()
             ?: return WakeDecision.Ignored(WakeIgnoreReason.MALFORMED)
         if (counter <= lastAcceptedCounter) return WakeDecision.Ignored(WakeIgnoreReason.REPLAYED)
         if (counter - lastAcceptedCounter > MAX_COUNTER_SKIP) {
             return WakeDecision.Ignored(WakeIgnoreReason.REPLAYED)
         }
-        if (wakeSecret.isEmpty()) return WakeDecision.Ignored(WakeIgnoreReason.BAD_PASSCODE)
-
         val expected = tag(wakeSecret, normalizedSender, counter).toByteArray(Charsets.UTF_8)
         val presented = match.groupValues[2].toByteArray(Charsets.UTF_8)
         if (!Crypto.constantTimeEquals(expected, presented)) {
@@ -104,5 +118,10 @@ enum class WakeIgnoreReason {
     MALFORMED,
     UNAUTHORIZED_SENDER,
     REPLAYED,
+
+    /** No wake secret could be read on this phone: pairing never landed, or root failed. */
+    NO_SECRET,
+
+    /** A secret exists but the tag does not match it: the two phones hold different secrets. */
     BAD_PASSCODE
 }

@@ -60,6 +60,7 @@ silent. The status block is the source of truth:
 ```
 root .......... Magisk su available
 wake secret ... installed (/data/adb/remotedroid/wake.secret)
+wake tag ...... ABCD1234
 sms permission  granted
 camera perm ... granted
 owner number .. (unset)
@@ -141,8 +142,15 @@ The offer and the response travel as text, never over a socket.
    number as the owner number from §2). Tap **Create response**.
 3. The app copies an `RD-AUTH-1|…` code and shows it. Get that back to ellis.
 4. On **ellis**: **Import controller pairing code**, paste, **Authorize**. Expect
-   `paired: SHA256:…`. This writes `wake.secret` and `/data/adb/remotedroid/controller.active`
-   — if root is not working it says so instead of pretending.
+   `paired: SHA256:…` and a `wake tag` in the toast. This writes `wake.secret` and
+   `/data/adb/remotedroid/controller.active` — if root is not working it says so instead of
+   pretending.
+
+Both phones show the same eight-character **wake tag**: `wake tag ...... ABCD1234` in ellis's
+status block, and the same value in the controller's `RD-AUTH-1` dialog. It is derived from
+the shared wake secret, so if the two differ the import never landed and every wake will be
+refused. Check it before sending the first SMS — that is what an earlier build reported as
+"bad passcode".
 
 The controller now shows `ellis · <device id> · <address> · <number>` and the primary button
 becomes **Wake ellis**. Long-pressing that button forgets the pairing.
@@ -250,6 +258,30 @@ adb shell su -c 'ip -4 addr show'
 The ellis app's own screen shows the last 25 log lines plus `session`, `last wake` and
 `wake counter`, which is usually enough to tell “SMS never arrived” (counter unchanged) from
 “scripts failed” (`failed`).
+
+`last wake` is written in plain language; it is the first thing to read:
+
+| `last wake` says | Meaning |
+| --- | --- |
+| `wake #3 accepted` | The tag verified and `wake.sh` ran. |
+| `wake ignored: no wake secret on this phone — pair again` | Pairing never landed on ellis, or root could not write `wake.secret`. |
+| `wake ignored: tag mismatch — the two phones hold different secrets; pair again` | Both sides have a secret, but not the same one. Compare `wake tag` on both phones. |
+| `wake ignored: unknown sender …1234` | The SMS came from a number that is not the owner number from §2. |
+| `wake ignored: counter already used (replayed)` | An older wake text was delivered again, or the controller's counter went backwards. |
+
+### Getting a report off ellis without a cable
+
+Reading a log should not need a computer. The status and log text on ellis is selectable, and
+under **Session log** there are three buttons:
+
+| Button | What it does |
+| --- | --- |
+| **Copy status and log** | Puts the status block and the last 25 log lines on the clipboard, ready to paste into a message to yourself. |
+| **Save status and log…** | Opens the system file picker (Documents by default) and writes `remotedroid-diagnostics-<stamp>.txt`. No storage permission is involved. |
+| **Share status and log…** | Sends the same text through the share sheet — Quick Share to the S23, email to yourself, or a message. |
+
+**New pairing offer** gets the same treatment: **Share** and **Save to file** sit next to the
+copied offer text. Nothing leaves the phone unless you pick an app in the share sheet.
 
 ## 9. Known gaps while testing
 

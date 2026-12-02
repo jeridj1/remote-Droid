@@ -59,7 +59,7 @@ class SmsWakeReceiver : BroadcastReceiver() {
                         SessionLauncher.wake(appContext, decision.counter)
                     }
 
-                    is WakeDecision.Ignored -> state.recordIgnored(decision.reason.name)
+                    is WakeDecision.Ignored -> state.recordIgnored(decision.reason.name, sender)
                 }
             } catch (_: Exception) {
                 // A failed wake must never crash the receiver or leave state half-updated.

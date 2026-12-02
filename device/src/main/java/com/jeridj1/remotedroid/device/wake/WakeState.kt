@@ -2,6 +2,8 @@ package com.jeridj1.remotedroid.device.wake
 
 import android.content.Context
 import android.provider.Settings
+import com.jeridj1.remotedroid.core.SmsWake
+import com.jeridj1.remotedroid.core.WakeIgnoreReason
 
 /**
  * Non-secret wake bookkeeping: the monotonic counter, the owner's allowlisted numbers and
@@ -61,15 +63,42 @@ class WakeState(context: Context) {
         lastEvent = "wake #$counter accepted"
     }
 
-    fun recordIgnored(reason: String) {
+    fun recordIgnored(reason: String, sender: String? = null) {
         lastIgnoredReason = reason
-        lastEvent = "wake ignored: $reason"
+        val parsed = try {
+            WakeIgnoreReason.valueOf(reason)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        lastEvent = "wake ignored: " + describe(parsed, reason, sender)
+    }
+
+    /**
+     * Plain-language version of the rejection, because the reason code alone sent the owner
+     * looking for a "passcode" that does not exist. NO_SECRET and BAD_PASSCODE mean different
+     * things and have different fixes.
+     */
+    private fun describe(reason: WakeIgnoreReason?, raw: String, sender: String?): String = when (reason) {
+        WakeIgnoreReason.NOT_A_WAKE -> "ordinary SMS"
+        WakeIgnoreReason.MALFORMED -> "wake text malformed"
+        WakeIgnoreReason.UNAUTHORIZED_SENDER -> "unknown sender ${SmsWake.maskSender(sender)}"
+        WakeIgnoreReason.REPLAYED -> "counter already used (replayed)"
+        WakeIgnoreReason.NO_SECRET -> "no wake secret on this phone — pair again"
+        WakeIgnoreReason.BAD_PASSCODE ->
+            "tag mismatch — the two phones hold different secrets; pair again"
+        null -> raw
     }
 
     /** Called during pairing: a replacement controller starts its own counter sequence. */
     fun resetCounterForNewController() {
         lastAcceptedCounter = 0
         lastEvent = "controller re-paired, counter reset"
+    }
+
+    /** Clears an old rejection once pairing succeeds, so the screen shows the current state. */
+    fun recordPaired() {
+        lastIgnoredReason = null
+        lastEvent = "paired — waiting for the first wake"
     }
 
     private companion object {

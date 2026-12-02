@@ -92,7 +92,10 @@ object PairingHub {
         }
 
         prefs(context).edit().remove(PENDING_OFFER).apply()
-        WakeState(context).resetCounterForNewController()
+        WakeState(context).apply {
+            resetCounterForNewController()
+            recordPaired()
+        }
         return outcome.controller
     }
 

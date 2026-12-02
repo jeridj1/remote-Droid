@@ -64,6 +64,8 @@ class MainActivity : Activity() {
 
         ControllerIdentity.ensureKey()
 
+        logView.setTextIsSelectable(true)
+
         wakeButton.setOnClickListener { onPrimaryAction() }
         wakeButton.setOnLongClickListener {
             confirmForget()
@@ -154,8 +156,11 @@ class MainActivity : Activity() {
                         wakeSecretBase64 = secret
                     )
                     store.rememberPairing(offer, devicePhone, ownerPhone, secret)
-                    showResponseCode(response.encode())
-                    log("paired with ${offer.deviceId} (${offer.tailnetHost})")
+                    val tag = runCatching {
+                        SmsWake.secretFingerprint(Crypto.unBase64(secret))
+                    }.getOrDefault("")
+                    showResponseCode(response.encode(), tag)
+                    log("paired with ${offer.deviceId} (${offer.tailnetHost}), wake tag $tag")
                 } catch (error: Exception) {
                     toast(error.message ?: "pairing failed")
                 }
@@ -165,13 +170,16 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showResponseCode(code: String) {
+    private fun showResponseCode(code: String, wakeTag: String) {
         copyToClipboard(code)
         AlertDialog.Builder(this)
             .setTitle("Authorize on ellis (copied)")
             .setMessage(
                 "$code\n\nPaste this as the controller pairing code on ellis. " +
-                    "It carries your public key and the wake secret; it is single use."
+                    "It carries your public key and the wake secret; it is single use.\n\n" +
+                    "Wake tag: $wakeTag\n" +
+                    "ellis must show the same tag on its setup screen. If it does not, the " +
+                    "code never landed there — paste it again before sending a wake."
             )
             .setPositiveButton("Done", null)
             .show()

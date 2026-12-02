@@ -80,7 +80,22 @@ class SmsWakeTest {
     @Test
     fun emptySecretFailsClosed() {
         val decision = SmsWake.verify(ByteArray(0), defaultSenders, owner, body(1), lastAcceptedCounter = 0)
-        assertEquals(WakeDecision.Ignored(WakeIgnoreReason.BAD_PASSCODE), decision)
+        assertEquals(WakeDecision.Ignored(WakeIgnoreReason.NO_SECRET), decision)
+    }
+
+    @Test
+    fun secretFingerprintIsStablePerSecretAndDiffersBetweenSecrets() {
+        assertEquals(SmsWake.secretFingerprint(secret), SmsWake.secretFingerprint(secret.copyOf()))
+        assertEquals(8, SmsWake.secretFingerprint(secret).length)
+        assertFalse(SmsWake.secretFingerprint(secret) == SmsWake.secretFingerprint(otherSecret))
+        assertEquals("", SmsWake.secretFingerprint(ByteArray(0)))
+    }
+
+    @Test
+    fun senderMaskKeepsOnlyTheLastFourDigits() {
+        assertEquals("…4567", SmsWake.maskSender("+1 (555) 123-4567"))
+        assertEquals("unknown number", SmsWake.maskSender("VERIZON"))
+        assertEquals("unknown number", SmsWake.maskSender(null))
     }
 
     @Test
