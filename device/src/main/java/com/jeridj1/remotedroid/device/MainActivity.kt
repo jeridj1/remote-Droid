@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.jeridj1.remotedroid.core.SmsWake
 import com.jeridj1.remotedroid.device.pairing.PairingHub
+import com.jeridj1.remotedroid.device.pairing.PairingLinkServer
 import com.jeridj1.remotedroid.device.root.DeviceSetup
 import com.jeridj1.remotedroid.device.root.RootShell
 import com.jeridj1.remotedroid.device.session.SessionLauncher
@@ -45,6 +46,8 @@ class MainActivity : Activity() {
     private var busy = false
     private var loginDialogShown = false
     private var pendingSave: String? = null
+    private var linkServer: PairingLinkServer? = null
+    private var linkDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +87,7 @@ class MainActivity : Activity() {
         content.addView(action("Set owner number") { editAllowedSender() })
         content.addView(action("Set device name") { editNodeName() })
         content.addView(action("Set controller address") { editTailnetHost() })
+        content.addView(action("Pair over Wi-Fi (one tap)") { pairOverWifi() })
         content.addView(action("New pairing offer") { createOffer() })
         content.addView(action("Import controller pairing code") { importResponse() })
 
@@ -441,6 +445,9 @@ class MainActivity : Activity() {
     }
 
     private fun createOffer() {
+        // A manual offer replaces the one the Wi-Fi listener is advertising; stop advertising
+        // the old one so the S23 cannot answer a code this phone no longer has pending.
+        if (linkServer != null) stopListening()
         try {
             val result = PairingHub.createOffer(this)
             copyToClipboard(result.text)
@@ -490,6 +497,90 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    /**
+     * The one-tap path on this side: answer the S23's search on the local network with the
+     * current offer and install whatever code it sends back. Bounded, and never a service.
+     */
+    private fun pairOverWifi() {
+        if (busy) {
+            toast("still working on the previous step")
+            return
+        }
+        if (state.allowedSenders.isEmpty()) {
+            toast("Set the owner number first — that is the S23's own number")
+            editAllowedSender()
+            return
+        }
+        if (state.tailnetHost.isBlank()) {
+            toast("Sign in to Tailscale first (or set the controller address by hand), so the offer carries this phone's address")
+            return
+        }
+        try {
+            val result = PairingHub.createOffer(this)
+            linkServer?.stop()
+            val server = PairingLinkServer(
+                context = this,
+                offerText = result.text,
+                onEvent = { line -> runOnUiThread { progress(line) } },
+                onPaired = { tag -> runOnUiThread { onLinkPaired(tag) } }
+            )
+            linkServer = server
+            server.start()
+            showListening(result.text)
+        } catch (error: Exception) {
+            toast(error.message ?: "could not start listening")
+        }
+        refresh()
+    }
+
+    private fun showListening(offerText: String) {
+        linkDialog?.dismiss()
+        linkDialog = AlertDialog.Builder(this)
+            .setTitle("Listening on Wi-Fi")
+            .setMessage(
+                "On the S23: Remote Droid → Pair with ellis → Find ellis on Wi-Fi.\n\n" +
+                    "This phone answers for five minutes and stops the moment it pairs. The offer " +
+                    "it hands over:\n\n$offerText"
+            )
+            .setPositiveButton("Copy code instead") { _, _ ->
+                copyToClipboard(offerText)
+                toast("copied — for the S23's paste-a-code path")
+            }
+            .setNegativeButton("Stop") { _, _ -> stopListening() }
+            .setOnDismissListener { linkDialog = null }
+            .show()
+    }
+
+    private fun onLinkPaired(tag: String) {
+        linkServer = null
+        linkDialog?.dismiss()
+        linkDialog = null
+        AlertDialog.Builder(this)
+            .setTitle("Paired")
+            .setMessage(
+                "Wake tag: $tag\n\nThe S23 must show the same eight characters. That is the " +
+                    "whole check: if they match, a wake text from the owner number is accepted."
+            )
+            .setPositiveButton("Done", null)
+            .setNeutralButton("Copy tag") { _, _ ->
+                copyToClipboard(tag)
+                toast("tag copied")
+            }
+            .show()
+        refresh()
+    }
+
+    private fun stopListening() {
+        linkServer?.stop()
+        linkServer = null
+        toast("stopped listening")
+    }
+
+    override fun onDestroy() {
+        linkServer?.stop()
+        super.onDestroy()
     }
 
     // ------------------------------------------------------------------- helpers

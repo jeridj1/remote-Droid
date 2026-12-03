@@ -35,6 +35,19 @@ class ControllerStore(context: Context) {
         get() = prefs.getString(KEY_WAKE_SECRET, "") ?: ""
         set(value) = prefs.edit().putString(KEY_WAKE_SECRET, value).apply()
 
+    /** Eight characters derived from the wake secret; ellis shows the same ones. */
+    var pairingTag: String
+        get() = prefs.getString(KEY_PAIRING_TAG, "") ?: ""
+        private set(value) = prefs.edit().putString(KEY_PAIRING_TAG, value).apply()
+
+    /**
+     * True only once ellis has been seen holding this phone's tag. Until then the pairing is a
+     * proposal this phone made, not something ellis agreed to, and a wake would be refused.
+     */
+    var tagConfirmed: Boolean
+        get() = prefs.getBoolean(KEY_TAG_CONFIRMED, false)
+        private set(value) = prefs.edit().putBoolean(KEY_TAG_CONFIRMED, value).apply()
+
     var wakeCounter: Long
         get() = prefs.getLong(KEY_COUNTER, 0L)
         private set(value) = prefs.edit().putLong(KEY_COUNTER, value).apply()
@@ -60,7 +73,25 @@ class ControllerStore(context: Context) {
         ByteArray(0)
     }
 
-    fun rememberPairing(offer: DevicePairingOffer, devicePhone: String, ownerPhone: String, secretBase64: String) {
+    /**
+     * The wake secret this phone already holds for [deviceId], so pairing again re-sends the
+     * same secret instead of minting a new one. That is what keeps the wake tag stable across
+     * retries: any code this phone produces can be re-imported on ellis and still match.
+     */
+    fun wakeSecretFor(deviceId: String): String? =
+        if (deviceId.isNotEmpty() && deviceId == this.deviceId && wakeSecretBase64.isNotEmpty()) {
+            wakeSecretBase64
+        } else {
+            null
+        }
+
+    fun rememberPairing(
+        offer: DevicePairingOffer,
+        devicePhone: String,
+        ownerPhone: String,
+        secretBase64: String,
+        tag: String
+    ) {
         deviceId = offer.deviceId
         tailnetHost = offer.tailnetHost
         devicePhoneNumber = devicePhone
@@ -68,6 +99,16 @@ class ControllerStore(context: Context) {
         wakeSecretBase64 = secretBase64
         wakeCounter = 0
         pendingOffer = ""
+        pairingTag = tag
+        tagConfirmed = false
+    }
+
+    /** Records that ellis showed this phone's tag, which is the end of pairing. */
+    fun confirmTag(tag: String): Boolean {
+        val typed = tag.trim().uppercase()
+        if (pairingTag.isEmpty() || typed != pairingTag) return false
+        tagConfirmed = true
+        return true
     }
 
     /** Reserves the next counter value before the SMS is handed to the radio. */
@@ -100,5 +141,7 @@ class ControllerStore(context: Context) {
         const val KEY_COUNTER = "wake_counter"
         const val KEY_PENDING_OFFER = "pending_offer"
         const val KEY_SESSION_ID = "session_id"
+        const val KEY_PAIRING_TAG = "pairing_tag"
+        const val KEY_TAG_CONFIRMED = "tag_confirmed"
     }
 }

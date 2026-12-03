@@ -131,6 +131,39 @@ class PairingTest {
     }
 
     @Test
+    fun theResponseCarriesTheOwnerNumberSoBothPhonesAgree() {
+        val pending = offer()
+        val key = Crypto.generateKeyPair()
+        val coded = response(pending, key).copy(ownerE164 = "+15551234567")
+        val outcome = coordinator.accept(pending, ControllerPairingResponse.decode(coded.encode()), now)
+        assertEquals("+15551234567", outcome.ownerE164)
+    }
+
+    @Test
+    fun aLegacyResponseWithoutANumberStillPairs() {
+        val pending = offer()
+        val key = Crypto.generateKeyPair()
+        val legacy = listOf(
+            ControllerPairingResponse.RESPONSE_PREFIX,
+            pending.nonce,
+            Crypto.base64(key.publicSpki),
+            "S23",
+            ControllerPairingResponse.newWakeSecret()
+        ).joinToString("|")
+        val decoded = ControllerPairingResponse.decode(legacy)
+        assertEquals("", decoded.ownerE164)
+        assertEquals(32, coordinator.accept(pending, decoded, now).wakeSecret.size)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun aNumberThatIsNotE164IsRejectedAtDecode() {
+        val pending = offer()
+        val key = Crypto.generateKeyPair()
+        val coded = response(pending, key).copy(ownerE164 = "call me")
+        ControllerPairingResponse.decode(coded.encode())
+    }
+
+    @Test
     fun responseRoundTripsThroughText() {
         val pending = offer()
         val key = Crypto.generateKeyPair()

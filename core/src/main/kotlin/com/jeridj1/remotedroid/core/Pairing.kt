@@ -182,24 +182,32 @@ data class DevicePairingOffer(
 /**
  * The controller's answer: its public key bound to the offer nonce, plus the wake secret the
  * controller generated. The secret travels only over the out-of-band channel (file, USB,
- * QR) and never over a network or an SMS.
+ * QR, or the one-tap link inside the app) and never over a network service or an SMS.
+ *
+ * Since `RD-AUTH-2` the answer also carries the owner number (the controller's own number).
+ * ellis adopts it as the only number allowed to wake it, so the two phones can no longer
+ * disagree about who the owner is. A `RD-AUTH-1` code is still accepted.
  */
 data class ControllerPairingResponse(
     val nonce: String,
     val publicSpkiBase64: String,
     val label: String,
-    val wakeSecretBase64: String
+    val wakeSecretBase64: String,
+    val ownerE164: String = ""
 ) {
     fun encode(): String = listOf(
-        RESPONSE_PREFIX,
+        RESPONSE_PREFIX_2,
         nonce,
         publicSpkiBase64,
         label,
-        wakeSecretBase64
+        wakeSecretBase64,
+        ownerE164
     ).joinToString("|") { sanitize(it) }
 
     companion object {
+        /** Legacy prefix: five fields, no owner number. Accepted, never produced. */
         const val RESPONSE_PREFIX = "RD-AUTH-1"
+        const val RESPONSE_PREFIX_2 = "RD-AUTH-2"
         const val WAKE_SECRET_BYTES = 32
         private val NONCE = Regex("^[A-Z2-7]{26,52}$")
 
@@ -207,8 +215,14 @@ data class ControllerPairingResponse(
 
         fun decode(raw: String): ControllerPairingResponse {
             val parts = raw.trim().split('|')
-            require(parts.size == 5) { "Pairing response must have 5 fields" }
-            require(parts[0] == RESPONSE_PREFIX) { "Not a Remote Droid pairing response" }
+            require(parts.isNotEmpty()) { "Not a Remote Droid pairing response" }
+            val legacy = parts[0] == RESPONSE_PREFIX
+            require(legacy || parts[0] == RESPONSE_PREFIX_2) {
+                "Not a Remote Droid pairing response"
+            }
+            require(parts.size == if (legacy) 5 else 6) {
+                "Pairing response must have ${if (legacy) 5 else 6} fields"
+            }
             require(NONCE.matches(parts[1])) { "Invalid pairing nonce" }
             require(parts[2].length in 64..1024) { "Invalid controller key" }
             val secret = try {
@@ -217,11 +231,21 @@ data class ControllerPairingResponse(
                 throw IllegalArgumentException("Invalid wake secret")
             }
             require(secret.size == WAKE_SECRET_BYTES) { "Wake secret must be 32 bytes" }
+
+            val owner = if (legacy) "" else parts[5].trim()
+            val normalizedOwner = if (owner.isEmpty()) {
+                ""
+            } else {
+                SmsWake.normalizeE164(owner)
+                    ?: throw IllegalArgumentException("Invalid owner number")
+            }
+
             return ControllerPairingResponse(
                 nonce = parts[1],
                 publicSpkiBase64 = parts[2],
                 label = parts[3].take(64).ifBlank { "controller" },
-                wakeSecretBase64 = parts[4]
+                wakeSecretBase64 = parts[4],
+                ownerE164 = normalizedOwner
             )
         }
 
@@ -230,7 +254,12 @@ data class ControllerPairingResponse(
     }
 }
 
-data class PairingOutcome(val controller: ControllerKey, val wakeSecret: ByteArray)
+data class PairingOutcome(
+    val controller: ControllerKey,
+    val wakeSecret: ByteArray,
+    /** The controller's own number, when the code carried one. */
+    val ownerE164: String = ""
+)
 
 /** Accepts a controller response exactly once, while its offer is still open. */
 class PairingCoordinator(private val controllers: AuthorizedControllerStore) {
@@ -251,7 +280,7 @@ class PairingCoordinator(private val controllers: AuthorizedControllerStore) {
         require(secret.size == ControllerPairingResponse.WAKE_SECRET_BYTES) {
             "Wake secret must be 32 bytes"
         }
-        return PairingOutcome(controller, secret)
+        return PairingOutcome(controller, secret, response.ownerE164)
     }
 
     fun createOffer(

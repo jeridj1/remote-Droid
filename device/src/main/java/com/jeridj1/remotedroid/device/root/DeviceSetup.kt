@@ -62,6 +62,10 @@ object DeviceSetup {
         val existing = readSecret()
         if (existing.isNotEmpty()) return existing
 
+        // A file that exists but could not be read this moment (a slow `su`, a denied prompt)
+        // must never be replaced: minting a new secret here would silently unpair the phone.
+        if (RootShell.run("test -f $SECRET_FILE", timeoutMs = 6_000).ok) return ByteArray(0)
+
         val secret = Crypto.randomBytes(32)
         val result = RootShell.writePrivateFile(
             SECRET_FILE,

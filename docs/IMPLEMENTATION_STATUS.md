@@ -75,8 +75,15 @@ by the platform and would tempt an auto-restart. Both are ruled out by the brief
   controller can tell "refused" from "no answer". On link loss the session is `FAILED`, the
   session ID is cleared and nothing is queued.
 - **Out-of-band pairing only**: the offer (device ID, tailnet host, single-use nonce, expiry)
-  and the response (controller public key + wake secret) travel as text over USB/screen. No
-  network, no static pre-shared key. Pairing also mirrors the active key record into
+  and the response (controller public key + wake secret, plus the owner number in `RD-AUTH-2`)
+  travel as text over USB/screen, or directly between the two apps over the local Wi-Fi while
+  the owner has ellis's setup screen open. That link is a bounded UDP exchange on one port:
+  ellis answers only for the five minutes its offer is alive, only with the offer it just made,
+  and it stops as soon as it pairs or the screen goes away — it is not a service, a daemon or
+  an always-on listener, and it adds no static pre-shared key. Re-sending the same response is
+  accepted (re-importing the identical code is a no-op); a different response for an offer that
+  was already used is refused. The controller keeps one wake secret per device, so retrying
+  pairing cannot change the wake tag. Pairing also mirrors the active key record into
   `/data/adb/remotedroid/controller.active` (0600) because the verifier runs outside the app
   sandbox.
 

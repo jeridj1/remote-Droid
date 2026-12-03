@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.jeridj1.remotedroid.core.AuthorizedControllerStore
 import com.jeridj1.remotedroid.core.ControllerKey
 import com.jeridj1.remotedroid.core.ControllerPairingResponse
+import com.jeridj1.remotedroid.core.Crypto
 import com.jeridj1.remotedroid.core.DevicePairingOffer
 import com.jeridj1.remotedroid.core.KeyValueStore
 import com.jeridj1.remotedroid.core.PairingCoordinator
@@ -27,14 +28,22 @@ data class PairingOfferResult(val offer: DevicePairingOffer, val text: String, v
  * Out-of-band pairing on the device side.
  *
  * The offer is a short text block (identity, tailnet host, single-use nonce, expiry). It is
- * shown on screen and written to a file the owner can `adb pull`; it never goes over a
- * network. The controller answers with its public key and the wake secret bound to that
- * nonce, and only then does this device authorize anything.
+ * shown on screen, written to a file the owner can read, and answered over the one-tap link in
+ * [PairingLinkServer]; it never goes over a network service. The controller answers with its
+ * public key and the wake secret bound to that nonce, and only then does this device authorize
+ * anything.
+ *
+ * Re-sending the same answer is deliberately allowed while its offer is still fresh: pressing
+ * "Authorize" twice, or a Wi-Fi answer that arrives after the owner already pasted the code,
+ * must not be able to leave the two phones holding different secrets. A *different* answer for
+ * an offer that was already used is refused, so a captured code cannot be swapped for another.
  */
 object PairingHub {
 
     private const val PREFS = "remote_droid_pairing"
     private const val PENDING_OFFER = "pending.offer"
+    private const val ACCEPTED_NONCE = "accepted.nonce"
+    private const val ACCEPTED_SECRET = "accepted.secret"
 
     fun store(context: Context): AuthorizedControllerStore =
         AuthorizedControllerStore(PrefsKeyValueStore(prefs(context)))
@@ -54,7 +63,7 @@ object PairingHub {
         prefs(context).edit().putString(PENDING_OFFER, text).apply()
 
         val file = File(context.getExternalFilesDir(null) ?: context.filesDir, "pairing-offer.txt")
-        file.writeText(text + "\n")
+        runCatching { file.writeText(text + "\n") }
         return PairingOfferResult(offer, text, file)
     }
 
@@ -76,27 +85,54 @@ object PairingHub {
         responseText: String,
         nowEpochSeconds: Long = System.currentTimeMillis() / 1000
     ): ControllerKey {
-        val offer = pendingOffer(context)
-            ?: throw IllegalArgumentException("Create a new pairing offer on this phone first")
         val response = ControllerPairingResponse.decode(responseText)
-        val outcome = PairingCoordinator(store(context)).accept(offer, response, nowEpochSeconds)
+        val stored = prefs(context)
+        val pending = pendingOffer(context)
+        val repeat = stored.getString(ACCEPTED_NONCE, null) == response.nonce &&
+            stored.getString(ACCEPTED_SECRET, null) == response.wakeSecretBase64
 
-        if (!DeviceSetup.writeSecret(outcome.wakeSecret)) {
+        val priorFingerprint = active(context)?.fingerprint
+
+        val controller: ControllerKey
+        val secret: ByteArray
+        if (repeat) {
+            // The very same answer ellis already installed; applying it again changes nothing.
+            controller = active(context) ?: throw IllegalArgumentException(
+                "The saved controller is gone from this phone; create a new pairing offer"
+            )
+            secret = Crypto.unBase64(response.wakeSecretBase64)
+        } else if (pending == null) {
+            throw IllegalArgumentException(
+                "Create a new pairing offer on this phone first, then paste the code that offer produced"
+            )
+        } else {
+            val outcome = PairingCoordinator(store(context)).accept(pending, response, nowEpochSeconds)
+            controller = outcome.controller
+            secret = outcome.wakeSecret
+        }
+
+        if (!DeviceSetup.writeSecret(secret)) {
             throw IllegalStateException("Could not store the wake secret; is root available?")
         }
-        if (!DeviceSetup.writeControllerRecord(outcome.controller)) {
+        if (!DeviceSetup.writeControllerRecord(controller)) {
             throw IllegalStateException(
                 "Controller key saved in the app, but the root-side copy could not be written. " +
                     "Commands would be refused until this succeeds; run this again."
             )
         }
 
-        prefs(context).edit().remove(PENDING_OFFER).apply()
-        WakeState(context).apply {
-            resetCounterForNewController()
-            recordPaired()
-        }
-        return outcome.controller
+        val wake = WakeState(context)
+        if (response.ownerE164.isNotEmpty()) wake.allowedSenders = setOf(response.ownerE164)
+
+        stored.edit()
+            .putString(ACCEPTED_NONCE, response.nonce)
+            .putString(ACCEPTED_SECRET, response.wakeSecretBase64)
+            .remove(PENDING_OFFER)
+            .apply()
+
+        if (priorFingerprint != controller.fingerprint) wake.resetCounterForNewController()
+        wake.recordPaired()
+        return controller
     }
 
     fun revoke(context: Context) {

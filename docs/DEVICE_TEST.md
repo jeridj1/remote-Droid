@@ -141,30 +141,52 @@ Whichever link you use, the address is recorded in the pairing. **Pair while the
 intend to use is up** — to switch links later, create a new pairing offer on ellis and pair
 again.
 
-## 4. Pair the controller (out of band, no network)
+## 4. Pair the controller (one tap on each phone)
 
-The offer and the response travel as text, never over a socket.
+Put both phones on the same Wi-Fi — not a guest network. Then:
 
-1. On **ellis**: **New pairing offer**. The text is on the clipboard. Get it to the S23 —
-   paste it into a note or a message to yourself, or
-   `adb pull /sdcard/Android/data/com.jeridj1.remotedroid.device/files/pairing-offer.txt`.
-2. On the **S23**: install `controller-debug.apk`, open it, tap **Pair with ellis**.
-   Paste the offer, then ellis's number, then *this* phone's number (it must be the same
-   number as the owner number from §2). Tap **Create response**.
-3. The app copies an `RD-AUTH-1|…` code and shows it. Get that back to ellis.
-4. On **ellis**: **Import controller pairing code**, paste, **Authorize**. Expect
-   `paired: SHA256:…` and a `wake tag` in the toast. This writes `wake.secret` and
-   `/data/adb/remotedroid/controller.active` — if root is not working it says so instead of
-   pretending.
+1. On **ellis**: **Pair over Wi-Fi (one tap)**. It opens its offer for five minutes and stops
+   the moment it pairs.
+2. On the **S23**: **Pair with ellis** → **Find ellis on Wi-Fi**. The first time it asks for
+   two numbers (ellis's, and this phone's own, which becomes the owner number on ellis);
+   after that they are remembered.
+3. That is the whole exchange. The S23 broadcasts one search packet, ellis answers with its
+   offer, the S23 sends its key and a wake secret back over the same link, and ellis installs
+   them as root. Both phones then show the same eight-character **wake tag** and the pairing
+   is confirmed automatically.
 
-Both phones show the same eight-character **wake tag**: `wake tag ...... ABCD1234` in ellis's
-status block, and the same value in the controller's `RD-AUTH-1` dialog. It is derived from
-the shared wake secret, so if the two differ the import never landed and every wake will be
-refused. Check it before sending the first SMS — that is what an earlier build reported as
-"bad passcode".
+Nothing is copied, nothing is typed, and the tag comparison is part of the pairing rather than
+something you have to notice later.
 
-The controller now shows `ellis · <device id> · <address> · <number>` and the primary button
-becomes **Wake ellis**. Long-pressing that button forgets the pairing.
+### The code path, when the search cannot see ellis
+
+A router that isolates Wi-Fi clients will block the broadcast. Nothing else is affected:
+
+1. On **ellis**: **New pairing offer** (or **Copy code instead** in the listening dialog).
+2. On the **S23**: **Pair with ellis** → **Paste a code instead**, paste the offer, **Create
+   response**.
+3. On **ellis**: **Import controller pairing code**, paste the code, **Authorize**.
+4. On the **S23**: **Confirm tag** and type the tag ellis now shows.
+
+Both paths write the same things on ellis: `wake.secret`, `/data/adb/remotedroid/controller.active`,
+and the owner number from the code. If root is not working the import says so instead of
+pretending.
+
+The controller shows `ellis · <device id> · <address> · <number> · tag ABCD2345` and the
+primary button becomes **Wake ellis**. Long-pressing that button forgets the pairing.
+
+### If the two phones report different tags
+
+That message means ellis is holding an older wake secret than the S23 — the code never landed,
+or an older build made a new secret on every attempt. It is not a broken phone and nothing
+needs reinstalling:
+
+- The S23 **keeps the same wake secret** across attempts, so every code it produces has the
+  same tag.
+- Re-run the pairing (one tap, or the code path), then press **Confirm tag** on the S23 and
+  type what ellis shows. The two match as soon as ellis takes a code.
+- Sending the same code twice is safe: ellis accepts a repeat of the code it already installed,
+  and only refuses a *different* code for an offer it has already used.
 
 ## 5. The one-time ADB authorization
 
@@ -282,7 +304,7 @@ selectable and is included in every copy/save/share of the diagnostics.
 | --- | --- |
 | `wake #3 accepted` | The tag verified and `wake.sh` ran. |
 | `wake ignored: no wake secret on this phone — pair again` | Pairing never landed on ellis, or root could not write `wake.secret`. |
-| `wake ignored: tag mismatch — the two phones hold different secrets; pair again` | Both sides have a secret, but not the same one. Compare `wake tag` on both phones. |
+| `wake ignored: tag mismatch — the two phones hold different secrets; pair again` | Both sides have a secret, but not the same one: ellis never took the S23's latest code. Re-pair (one tap) and press **Confirm tag** on the S23. |
 | `wake ignored: unknown sender …1234` | The SMS came from a number that is not the owner number from §2. |
 | `wake ignored: counter already used (replayed)` | An older wake text was delivered again, or the controller's counter went backwards. |
 

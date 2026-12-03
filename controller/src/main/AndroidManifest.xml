@@ -2,6 +2,9 @@
 
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- One-tap pairing: a single broadcast on the local network while the owner is on the
+         setup screen. No multicast group is joined outside that search. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <application
         android:allowBackup="false"

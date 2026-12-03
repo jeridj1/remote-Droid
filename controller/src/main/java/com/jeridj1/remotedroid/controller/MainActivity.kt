@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.text.InputFilter
 import android.text.InputType
 import android.view.View
 import android.widget.Button
@@ -20,6 +21,7 @@ import com.jeridj1.remotedroid.controller.adb.AdbKeyStore
 import com.jeridj1.remotedroid.controller.data.ControllerStore
 import com.jeridj1.remotedroid.controller.identity.ControllerIdentity
 import com.jeridj1.remotedroid.controller.net.TailnetProbe
+import com.jeridj1.remotedroid.controller.pairing.PairingFinder
 import com.jeridj1.remotedroid.controller.session.FrameViewer
 import com.jeridj1.remotedroid.controller.session.RemoteSession
 import com.jeridj1.remotedroid.controller.wake.SmsWaker
@@ -97,7 +99,147 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- pairing
 
     private fun onPrimaryAction() {
-        if (!store.isPaired) importPairingOffer() else sendWake()
+        when {
+            !store.isPaired -> choosePairingMethod()
+            !store.tagConfirmed -> confirmWakeTag()
+            else -> sendWake()
+        }
+    }
+
+    private fun choosePairingMethod() {
+        AlertDialog.Builder(this)
+            .setTitle("Pair with ellis")
+            .setMessage(
+                "Put both phones on the same Wi-Fi, open Remote Droid on ellis and tap " +
+                    "\"Pair over Wi-Fi\". This finds ellis, sends the key and the wake secret, and " +
+                    "ellis answers with the wake tag it installed. Nothing is typed, and the tags " +
+                    "are compared before pairing is called done."
+            )
+            .setPositiveButton("Find ellis on Wi-Fi") { _, _ -> pairOverWifi() }
+            .setNeutralButton("Paste a code instead") { _, _ -> importPairingOffer() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /**
+     * The one-tap path: find ellis on this Wi-Fi, hand it this phone's key and wake secret, and
+     * compare the tag it answers with. The numbers come from the store after the first time.
+     */
+    private fun pairOverWifi() {
+        withNumbers { devicePhone, ownerPhone ->
+            log("searching this Wi-Fi for ellis")
+            toast("Searching for ellis on Wi-Fi…")
+            Thread {
+                val finder = PairingFinder(this)
+                val found = finder.discover(6) { line -> log(line) }
+                val match = found.firstOrNull()
+                if (match == null) {
+                    runOnUiThread {
+                        log("no phone answered; is ellis's Pair over Wi-Fi screen open?")
+                        showWifiHelp()
+                    }
+                    return@Thread
+                }
+
+                val secret = store.wakeSecretFor(match.offer.deviceId)
+                    ?: ControllerPairingResponse.newWakeSecret()
+                val tag = tagOf(secret)
+                val response = try {
+                    buildResponse(match.offer, ownerPhone, secret)
+                } catch (error: Exception) {
+                    runOnUiThread { log(error.message ?: "could not build the response") }
+                    return@Thread
+                }
+
+                log("sending this phone's key and wake secret to ${match.offer.deviceId}")
+                when (val result = finder.send(match.address, response.encode())) {
+                    is PairingFinder.Result.Paired -> runOnUiThread {
+                        finishPairing(match.offer, devicePhone, ownerPhone, secret, tag)
+                        if (result.wakeTag.equals(tag, ignoreCase = true)) {
+                            store.confirmTag(tag)
+                            log("paired — both phones show wake tag $tag")
+                            toast("Paired. Wake tag $tag")
+                        } else {
+                            log("ellis answered tag ${result.wakeTag}, this phone expected $tag")
+                            showTagMismatch(result.wakeTag)
+                        }
+                        renderIdle()
+                    }
+
+                    is PairingFinder.Result.Rejected -> runOnUiThread {
+                        log("ellis refused: ${result.message}")
+                        toast(result.message)
+                    }
+
+                    is PairingFinder.Result.Unreachable -> runOnUiThread {
+                        log("no answer from ellis: ${result.message}")
+                        showWifiHelp()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun showWifiHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("ellis did not answer")
+            .setMessage(
+                "Nothing came back on this Wi-Fi. In order:\n\n" +
+                    "1. On ellis, tap \"Pair over Wi-Fi\" (it listens for five minutes).\n" +
+                    "2. Both phones on the same Wi-Fi, not a guest network.\n" +
+                    "3. A router that isolates clients blocks the search — use the code path.\n" +
+                    "4. Nothing is broken by trying again: ellis offers a fresh code each time."
+            )
+            .setPositiveButton("Try again") { _, _ -> pairOverWifi() }
+            .setNeutralButton("Use a code") { _, _ -> importPairingOffer() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    /** Asks for the two numbers the first time; afterwards they are remembered. */
+    private fun withNumbers(use: (String, String) -> Unit) {
+        val storedDevice = store.devicePhoneNumber
+        val storedOwner = store.ownerPhoneNumber
+        if (storedDevice.isNotEmpty() && storedOwner.isNotEmpty()) {
+            use(storedDevice, storedOwner)
+            return
+        }
+        val deviceInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_PHONE
+            hint = "ellis number, +1555..."
+            setText(storedDevice)
+        }
+        val ownerInput = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_PHONE
+            hint = "this phone's number, +1555..."
+            setText(storedOwner)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 16, 48, 0)
+            addView(deviceInput)
+            addView(ownerInput)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Two numbers")
+            .setMessage(
+                "Asked once. The second one becomes the only number allowed to wake ellis. " +
+                    "Both must be E.164 with the country code."
+            )
+            .setView(container)
+            .setPositiveButton("Continue") { _, _ ->
+                val device = SmsWake.normalizeE164(deviceInput.text.toString())
+                val owner = SmsWake.normalizeE164(ownerInput.text.toString())
+                if (device == null || owner == null) {
+                    toast("Both numbers must be E.164, for example +15551234567")
+                    return@setPositiveButton
+                }
+                store.devicePhoneNumber = device
+                store.ownerPhoneNumber = owner
+                use(device, owner)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun importPairingOffer() {
@@ -143,24 +285,15 @@ class MainActivity : Activity() {
                     if (nowSeconds > offer.expiresAtEpochSeconds) {
                         throw IllegalArgumentException("That offer expired; create a new one on ellis")
                     }
-                    if (!ControllerIdentity.ensureKey()) {
-                        throw IllegalStateException("Keystore key unavailable")
-                    }
-                    val publicKey = ControllerIdentity.publicSpkiBase64()
-                        ?: throw IllegalStateException("Keystore key unavailable")
-                    val secret = ControllerPairingResponse.newWakeSecret()
-                    val response = ControllerPairingResponse(
-                        nonce = offer.nonce,
-                        publicSpkiBase64 = publicKey,
-                        label = "S23 Ultra",
-                        wakeSecretBase64 = secret
-                    )
-                    store.rememberPairing(offer, devicePhone, ownerPhone, secret)
-                    val tag = runCatching {
-                        SmsWake.secretFingerprint(Crypto.unBase64(secret))
-                    }.getOrDefault("")
+                    // The secret this phone already holds is reused, so a second attempt
+                    // cannot change the wake tag that is already on ellis's screen.
+                    val secret = store.wakeSecretFor(offer.deviceId)
+                        ?: ControllerPairingResponse.newWakeSecret()
+                    val tag = tagOf(secret)
+                    finishPairing(offer, devicePhone, ownerPhone, secret, tag)
+                    val response = buildResponse(offer, ownerPhone, secret)
                     showResponseCode(response.encode(), tag)
-                    log("paired with ${offer.deviceId} (${offer.tailnetHost}), wake tag $tag")
+                    log("response ready for ${offer.deviceId} (${offer.tailnetHost}), wake tag $tag")
                 } catch (error: Exception) {
                     toast(error.message ?: "pairing failed")
                 }
@@ -176,13 +309,105 @@ class MainActivity : Activity() {
             .setTitle("Authorize on ellis (copied)")
             .setMessage(
                 "$code\n\nPaste this as the controller pairing code on ellis. " +
-                    "It carries your public key and the wake secret; it is single use.\n\n" +
+                    "It carries your public key and the wake secret.\n\n" +
                     "Wake tag: $wakeTag\n" +
-                    "ellis must show the same tag on its setup screen. If it does not, the " +
-                    "code never landed there — paste it again before sending a wake."
+                    "ellis must show the same tag once it takes the code. Then tap \"Confirm tag\" " +
+                    "here and type it, so both phones agree before a wake is sent."
             )
             .setPositiveButton("Done", null)
             .show()
+    }
+
+    /**
+     * Typing ellis's tag is what ends pairing. Without it this phone only has a proposal: ellis
+     * may be holding an older secret, which is exactly the state that used to look like "the
+     * two phones hold different secrets" only after a wake had already been refused.
+     */
+    private fun confirmWakeTag() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            hint = "ABCD2345"
+            filters = arrayOf(InputFilter.LengthFilter(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Confirm the pairing")
+            .setMessage(
+                "ellis shows a wake tag on its setup screen. Type those eight characters here.\n\n" +
+                    "This phone: ${store.pairingTag}\n\n" +
+                    "If they differ, ellis never took this phone's code, and no wake will be accepted."
+            )
+            .setView(input)
+            .setPositiveButton("Check") { _, _ ->
+                val typed = input.text.toString().replace(" ", "").uppercase().trim()
+                if (typed.isEmpty()) return@setPositiveButton
+                if (store.confirmTag(typed)) {
+                    log("pairing confirmed — both phones show $typed")
+                    toast("Paired. Wake tag $typed")
+                } else {
+                    showTagMismatch(typed)
+                }
+                renderIdle()
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun showTagMismatch(typed: String) {
+        AlertDialog.Builder(this)
+            .setTitle("The tags differ")
+            .setMessage(
+                "This phone holds ${store.pairingTag}; ellis reported ${typed.ifEmpty { "a different tag" }}.\n\n" +
+                    "Both phones are fine — ellis is simply still holding an older code. Fix it in " +
+                    "this order:\n\n" +
+                    "1. On ellis, tap Pair over Wi-Fi; on this phone tap Pair again below.\n" +
+                    "   (No Wi-Fi between them: ellis → New pairing offer, then Use a code here.)\n" +
+                    "2. If ellis shows the code instead of taking it: ellis → Import controller " +
+                    "pairing code, paste what this phone shows.\n" +
+                    "3. Compare the tags again, or just pair again: a match is confirmed for you.\n\n" +
+                    "This phone keeps the same wake secret (${store.pairingTag}), so once ellis takes " +
+                    "the code the tags match and a wake goes through."
+            )
+            .setPositiveButton("Pair again") { _, _ -> pairOverWifi() }
+            .setNeutralButton("Use a code") { _, _ -> importPairingOffer() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun buildResponse(
+        offer: DevicePairingOffer,
+        ownerPhone: String,
+        secretBase64: String
+    ): ControllerPairingResponse {
+        if (!ControllerIdentity.ensureKey()) throw IllegalStateException("Keystore key unavailable")
+        val publicKey = ControllerIdentity.publicSpkiBase64()
+            ?: throw IllegalStateException("Keystore key unavailable")
+        return ControllerPairingResponse(
+            nonce = offer.nonce,
+            publicSpkiBase64 = publicKey,
+            label = "S23 Ultra",
+            wakeSecretBase64 = secretBase64,
+            ownerE164 = ownerPhone
+        )
+    }
+
+    private fun tagOf(secretBase64: String): String = runCatching {
+        SmsWake.secretFingerprint(Crypto.unBase64(secretBase64))
+    }.getOrDefault("")
+
+    private fun finishPairing(
+        offer: DevicePairingOffer,
+        devicePhone: String,
+        ownerPhone: String,
+        secret: String,
+        tag: String
+    ) {
+        store.rememberPairing(offer, devicePhone, ownerPhone, secret, tag)
+        if (offer.tailnetHost == "ellis" || !offer.tailnetHost.contains('.')) {
+            log(
+                "note: ellis advertised '${offer.tailnetHost}' — sign in to Tailscale on ellis " +
+                    "so pairing carries its 100.x address"
+            )
+        }
     }
 
     private fun confirmForget() {
@@ -233,7 +458,7 @@ class MainActivity : Activity() {
     }
 
     private fun refreshStatus() {
-        if (!store.isPaired) {
+        if (!store.isPaired || !store.tagConfirmed) {
             renderIdle()
             return
         }
@@ -263,25 +488,41 @@ class MainActivity : Activity() {
     }
 
     private fun renderIdle() {
-        deviceLabel.text = if (store.isPaired) {
-            "${store.deviceId} · ${store.tailnetHost} · ${store.devicePhoneNumber}"
-        } else {
-            "ellis · not paired"
+        deviceLabel.text = when {
+            !store.isPaired -> "ellis · not paired"
+            store.tagConfirmed -> "${store.deviceId} · ${store.tailnetHost} · ${store.devicePhoneNumber} · tag ${store.pairingTag}"
+            else -> "${store.deviceId} · tag ${store.pairingTag} — not confirmed by ellis"
         }
-        if (store.isPaired) {
-            primaryTitle.text = "Remote session"
-            primarySubtitle.text =
-                "ellis sleeps with no data connection. One signed SMS wakes it for this session only."
-            wakeButton.text = "Wake ellis"
-            wakeButton.setOnClickListener { sendWake() }
-        } else {
-            primaryTitle.text = "Pair with ellis"
-            primarySubtitle.text =
-                "Remote Droid is not linked to a phone yet. Pair once over USB or a QR transfer, then this button becomes the wake control."
-            wakeButton.text = "Pair with ellis"
-            wakeButton.setOnClickListener { importPairingOffer() }
-            statusText.text = "Unpaired"
-            statusDot.background?.mutate()?.setTint(getColor(R.color.danger))
+        when {
+            !store.isPaired -> {
+                primaryTitle.text = "Pair with ellis"
+                primarySubtitle.text =
+                    "Both phones on the same Wi-Fi, one tap on each: no codes to copy and no numbers " +
+                        "to retype. A code path is there for when the search cannot see ellis."
+                wakeButton.text = "Pair with ellis"
+                wakeButton.setOnClickListener { choosePairingMethod() }
+                statusText.text = "Unpaired"
+                statusDot.background?.mutate()?.setTint(getColor(R.color.danger))
+            }
+
+            !store.tagConfirmed -> {
+                primaryTitle.text = "Pairing not confirmed"
+                primarySubtitle.text =
+                    "This phone holds wake tag ${store.pairingTag}. ellis must show the same tag; " +
+                        "until it does, a wake is refused as a tag mismatch."
+                wakeButton.text = "Confirm tag"
+                wakeButton.setOnClickListener { confirmWakeTag() }
+                statusText.text = "Unconfirmed"
+                statusDot.background?.mutate()?.setTint(getColor(R.color.warning))
+            }
+
+            else -> {
+                primaryTitle.text = "Remote session"
+                primarySubtitle.text =
+                    "ellis sleeps with no data connection. One signed SMS wakes it for this session only."
+                wakeButton.text = "Wake ellis"
+                wakeButton.setOnClickListener { sendWake() }
+            }
         }
     }
 
@@ -290,6 +531,11 @@ class MainActivity : Activity() {
     private fun onTile(operation: String, label: String) {
         if (!store.isPaired) {
             log("$label: pair with ellis first")
+            return
+        }
+        if (!store.tagConfirmed) {
+            log("$label: confirm the pairing first (ellis must show tag ${store.pairingTag})")
+            toast("Confirm the pairing first: ellis must show tag ${store.pairingTag}")
             return
         }
         if (!lastProbeReachable) {
@@ -381,6 +627,11 @@ class MainActivity : Activity() {
     private fun requireSession(label: String): Boolean {
         if (!store.isPaired) {
             log("$label: pair with ellis first")
+            return false
+        }
+        if (!store.tagConfirmed) {
+            log("$label: confirm the pairing first (ellis must show tag ${store.pairingTag})")
+            toast("Confirm the pairing first: ellis must show tag ${store.pairingTag}")
             return false
         }
         if (!lastProbeReachable) {

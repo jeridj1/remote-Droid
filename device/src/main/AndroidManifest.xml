@@ -5,6 +5,9 @@
          the root scripts, not by this app's process. -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- One-tap pairing: answers the controller's search on the local network while the owner
+         has the setup screen open. It stops when it pairs or the offer expires. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Capture uses the platform's own flows: MediaProjection consent, a mediaProjection /
          camera foreground service with its ongoing notification, and the privacy indicators
