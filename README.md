@@ -72,3 +72,7 @@ phone (root scripts, the `app_process` verifier, ADB interface binding, capture)
 Ready to try it on the phones? [`docs/DEVICE_TEST.md`](docs/DEVICE_TEST.md) has the APK
 locations (including the GitHub Actions artifact), the provisioning order on ellis, pairing,
 the one-time ADB authorization prompt, and the on-device test list.
+
+When a fix needs more than status blocks read back through chat,
+[`docs/DIRECT_ACCESS.md`](docs/DIRECT_ACCESS.md) puts the phone's `adb` in the assistant's reach
+through a Linux box on the same tailnet, opened and closed per session.

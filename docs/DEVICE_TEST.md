@@ -330,7 +330,14 @@ under **Folders and logs** there are three buttons:
 **New pairing offer** gets the same treatment: **Share** and **Save to file** sit next to the
 copied offer text. Nothing leaves the phone unless you pick an app in the share sheet.
 
-## 9. Known gaps while testing
+## 9. Optional: letting me work on ellis directly
+
+[`DIRECT_ACCESS.md`](DIRECT_ACCESS.md) is the shortcut for when round-tripping status blocks
+through chat is what is slowing a fix down: one command on a Linux box, one key line, one
+approval per session, and then `adb` on the phone is in reach. Nothing in this document
+depends on it.
+
+## 10. Known gaps while testing
 
 - **ARM only** (arm64-v8a, or armeabi-v7a/armeabi): any other ABI is refused with a clear
   message rather than installing the wrong binary. Both archives ship in the APK — about
