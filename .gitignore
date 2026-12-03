@@ -8,3 +8,6 @@ local.properties
 
 # Bundled at build time by CI, not committed (see .github/workflows/android-build.yml).
 device/src/main/assets/tailscale_*.tgz
+
+# assistant-side ssh key for docs/DIRECT_ACCESS.md
+.rd-agent/
