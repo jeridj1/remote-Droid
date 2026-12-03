@@ -22,20 +22,59 @@ object RootShell {
     fun isRootAvailable(): Boolean =
         run("id -u", timeoutMs = 5_000).output.trim() == "0"
 
-    fun run(command: String, timeoutMs: Long = 20_000): ShellResult = try {
-        val process = ProcessBuilder(SU, "-c", command)
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-            process.destroyForcibly()
-            ShellResult(-1, output.trim() + "\n(timed out after ${timeoutMs}ms)")
-        } else {
-            ShellResult(process.exitValue(), output.trim())
+    /**
+     * One command, bounded twice: the process is killed at [timeoutMs] and the pipe read can
+     * never outlive it.
+     *
+     * Reading the output to EOF first (the old order) meant a `su` that never finished — a
+     * Magisk prompt, a stuck `su` session — blocked the caller forever and the timeout never
+     * applied. Callers do run this off the main thread, but "off the main thread" is not a
+     * bound: a wake SMS is handled inside a broadcast, and Android calls the app unresponsive
+     * after about ten seconds.
+     */
+    fun run(command: String, timeoutMs: Long = 20_000): ShellResult {
+        val collected = StringBuilder()
+        return try {
+            val process = ProcessBuilder(SU, "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val reader = Thread {
+                try {
+                    val text = process.inputStream.bufferedReader().use { it.readText() }
+                    synchronized(collected) { collected.append(text) }
+                } catch (_: Exception) {
+                    // The only output is diagnostics; losing it must never fail the call.
+                }
+            }.apply { isDaemon = true }
+            reader.start()
+
+            val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+            if (!finished) process.destroyForcibly()
+            reader.join(if (finished) 2_000 else 1_000)
+
+            val text = synchronized(collected) { collected.toString() }.trim()
+            if (finished) {
+                ShellResult(process.exitValue(), text)
+            } else {
+                ShellResult(-1, text + "\n(timed out after ${timeoutMs}ms)")
+            }
+        } catch (error: Exception) {
+            ShellResult(-1, error.message ?: error.toString())
         }
-    } catch (error: Exception) {
-        ShellResult(-1, error.message ?: error.toString())
     }
+
+    /**
+     * Starts [command] in its own session and returns as soon as the launching shell exits.
+     *
+     * Used for the wake script, which legitimately outlives its caller: starting `tailscaled`,
+     * waiting for a tailnet address and starting `adbd` take far longer than a broadcast
+     * receiver is allowed to live. `setsid` gives the script a session of its own, so it keeps
+     * running even if the app's process is killed, and its output is redirected to [logFile]
+     * so the launch never blocks on our pipe. Its own progress and outcome are read back later
+     * from that log and from `session.state`.
+     */
+    fun launchDetached(command: String, logFile: String, timeoutMs: Long = 5_000): ShellResult =
+        run("setsid sh -c \"$command\" </dev/null >> $logFile 2>&1 &", timeoutMs = timeoutMs)
 
     /** Writes [content] to [path] with [mode] via base64 so quoting cannot corrupt it. */
     fun writePrivateFile(path: String, content: String, mode: String = "600"): ShellResult {

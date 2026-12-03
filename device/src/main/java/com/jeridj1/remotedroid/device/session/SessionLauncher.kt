@@ -15,10 +15,21 @@ import com.jeridj1.remotedroid.device.wake.WakeState
  */
 object SessionLauncher {
 
+    /**
+     * Hands the wake script to its own session rather than waiting for it.
+     *
+     * This is called from the SMS broadcast, where Android gives the app a few seconds before
+     * it shows "isn't responding", and the script takes much longer than that by design. The
+     * app therefore records the accepted counter, starts the script detached, and reads the
+     * outcome later from `session.log` and `session.state` on the status screen.
+     */
     fun wake(context: Context, counter: Long): ShellResult {
         val state = WakeState(context)
         state.recordAccepted(counter)
-        return RootShell.run("sh ${DeviceSetup.ROOT_DIR}/wake.sh $counter", timeoutMs = 30_000)
+        return RootShell.launchDetached(
+            "sh ${DeviceSetup.ROOT_DIR}/wake.sh $counter",
+            logFile = DeviceSetup.LOG_FILE
+        )
     }
 
     fun close(): ShellResult =

@@ -21,6 +21,8 @@ import com.jeridj1.remotedroid.device.session.SessionLauncher
  *     (SMS_DELIVER). A non-default app cannot abort SMS_RECEIVED; in that case the message
  *     simply appears in the normal thread, which is the safe failure mode rather than a
  *     reason to take over the family's messaging app silently.
+ *  4. Nothing here waits for the session. The wake script is started detached, because the
+ *     broadcast must return long before the script is done.
  */
 class SmsWakeReceiver : BroadcastReceiver() {
 
@@ -40,7 +42,7 @@ class SmsWakeReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val pendingResult = goAsync()
 
-        Thread {
+        val worker = Thread {
             try {
                 val state = WakeState(appContext)
                 val secret = DeviceSetup.readSecret()
@@ -63,9 +65,24 @@ class SmsWakeReceiver : BroadcastReceiver() {
                 }
             } catch (_: Exception) {
                 // A failed wake must never crash the receiver or leave state half-updated.
-            } finally {
-                pendingResult.finish()
             }
-        }.start()
+        }
+        worker.start()
+
+        // Every step inside the worker is bounded, but the broadcast itself has to end: Android
+        // shows "<app> isn't responding" when a receiver outlives roughly ten seconds, and that
+        // dialog is what the owner saw after a wake. The wake script is started detached (see
+        // SessionLauncher), so the worker is only waiting for the launch, not for the session.
+        try {
+            worker.join(BROADCAST_BUDGET_MS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        pendingResult.finish()
+    }
+
+    private companion object {
+        /** Well inside Android's limit for a broadcast, so the dialog can never appear. */
+        const val BROADCAST_BUDGET_MS = 8_000L
     }
 }

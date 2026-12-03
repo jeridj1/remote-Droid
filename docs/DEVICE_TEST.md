@@ -213,7 +213,8 @@ public half in `adb_keys` format can be derived from it, but the dialog is one t
 
 **Over the USB cable** there is no SMS: start the link in §3b, then open the controller and
 tap **Re-check connection**. When the chip says `Connected`, the tiles work; no wake message
-is sent.
+is sent. The cable is optional and stays a fallback only: bonding over Wi-Fi (above) and the
+tailnet are the supported path, and nothing depends on the cable being used.
 
 Then, either way, each tile is one signed command and its dialog shows the raw `RD-RESP-1`
 body:
@@ -297,6 +298,13 @@ You do not need a file manager or `adb` to see the root folder: the app prints a
 `/data/adb/remotedroid` and of `/data/adb/remotedroid/bin`, then the session log, `install.log`
 and the tail of `tailscaled.log` in its **Folders and logs** section. That whole section is
 selectable and is included in every copy/save/share of the diagnostics.
+
+A wake never makes the app itself hang: the receiver records the counter, starts `wake.sh` in
+its own session and returns immediately, so the screen can be opened and refreshed while the
+script is still working (`session` goes `waking` → `active`). If a wake ever shows
+**Remote Droid isn't responding**, that build ran the script inside the SMS broadcast; the
+counter was still recorded, so the phone shows `wake #N accepted` after reopening even though
+the session may never have started — check `session` and `session.log` before trusting it.
 
 `last wake` is written in plain language; it is the first thing to read:
 
