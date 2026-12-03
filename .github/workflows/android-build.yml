@@ -44,9 +44,10 @@ jobs:
       - name: Run controller transport tests
         run: gradle :controller:testDebugUnitTest
 
-      # The Tailscale daemon travels inside the device APK, so the phone never downloads
-      # anything while it is being set up. The archive is fetched here instead, pinned by the
-      # same version and SHA-256 the app verifies, which keeps a 36 MB binary out of the
+      # The Tailscale daemons travel inside the device APK, so the phone never downloads
+      # anything while it is being set up. Both ARM flavours are fetched here — `arm64` for
+      # 64-bit phones and `arm` for phones with a 32-bit userspace — pinned by the same
+      # version and SHA-256 the app verifies, which keeps about 75 MB of binaries out of the
       # repository. Without this step a build still works and downloads at runtime instead.
       - name: Bundle the Tailscale binaries into the APK
         run: |
@@ -54,13 +55,20 @@ jobs:
           INSTALLER=device/src/main/java/com/jeridj1/remotedroid/device/tailscale/TailscaleInstaller.kt
           ASSETS=device/src/main/assets
           VERSION=$(grep -oE 'const val VERSION = "[^"]+"' "$INSTALLER" | head -n 1 | cut -d'"' -f2)
-          SHA=$(grep -oE 'const val SHA256 = "[0-9a-f]{64}"' "$INSTALLER" | head -n 1 | cut -d'"' -f2)
-          test -n "$VERSION" && test -n "$SHA"
-          NAME="tailscale_${VERSION}_arm64.tgz"
+          SHA_ARM64=$(grep -oE 'const val SHA256_ARM64 = "[0-9a-f]{64}"' "$INSTALLER" | cut -d'"' -f2)
+          SHA_ARM=$(grep -oE 'const val SHA256_ARM = "[0-9a-f]{64}"' "$INSTALLER" | cut -d'"' -f2)
+          test -n "$VERSION" && test -n "$SHA_ARM64" && test -n "$SHA_ARM"
           mkdir -p "$ASSETS"
-          curl -fsSL --retry 3 --retry-delay 5 -o "$ASSETS/$NAME" "https://pkgs.tailscale.com/stable/$NAME"
-          echo "$SHA  $ASSETS/$NAME" | sha256sum -c -
-          ls -l "$ASSETS/$NAME"
+          for ARCH in arm64 arm; do
+            case "$ARCH" in
+              arm64) SHA="$SHA_ARM64" ;;
+              arm)   SHA="$SHA_ARM" ;;
+            esac
+            NAME="tailscale_${VERSION}_${ARCH}.tgz"
+            curl -fsSL --retry 3 --retry-delay 5 -o "$ASSETS/$NAME" "https://pkgs.tailscale.com/stable/$NAME"
+            echo "$SHA  $ASSETS/$NAME" | sha256sum -c -
+            ls -l "$ASSETS/$NAME"
+          done
 
       - name: Assemble both applications
         run: gradle :device:assembleDebug :controller:assembleDebug

@@ -7,8 +7,9 @@
 #
 # Provisioning is done from the Remote Droid app on the phone, not by adb push:
 #   bin/tailscaled, bin/tailscale   "Install / repair Tailscale" installs Tailscale's
-#                                   official static arm64 release from the copy bundled
-#                                   inside the app (0700)
+#                                   official static release for this phone's CPU (arm64
+#                                   or 32-bit arm) from the copy bundled inside the app
+#                                   (0700)
 #   tailscale.authkey               optional; a reusable auth key makes the join silent on a
 #                                   fresh state. After the app's one-time "Sign in to
 #                                   Tailscale" this file is not needed.

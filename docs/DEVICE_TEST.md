@@ -18,8 +18,9 @@ uploads them as one artifact:
 2. Scroll to **Artifacts** → download `remote-droid-debug-apks.zip`.
 3. Unzip it: `device-debug.apk` is for ellis, `controller-debug.apk` is for the S23.
 
-The device APK is about 38 MB because it carries the Tailscale daemon inside it, so ellis
-never downloads anything while you set it up. The controller APK is about 1 MB.
+The device APK is about 78 MB because it carries both Tailscale builds (64-bit arm64 and
+32-bit arm) inside it, so ellis never downloads anything while you set it up. The controller
+APK is about 1 MB.
 
 **From a local build.**
 
@@ -51,7 +52,7 @@ That one button does everything that used to be a terminal session:
 | Permissions | Asks for `RECEIVE_SMS` and `CAMERA`. |
 | Root scripts | Writes `/data/adb/remotedroid/{wake.sh,session-stop.sh,run-command.sh,tailscale-signin.sh,usb-link.sh}` (0700) and creates `wake.secret` (0600). |
 | Device name | Writes `/data/adb/remotedroid/hostname` (`ellis` by default; change it with **Set device name**). |
-| Tailscale | Unpacks the official static arm64 release (`1.104.7`) that ships inside the APK, checks its pinned SHA-256, streams `tailscaled` + `tailscale` into `/data/adb/remotedroid/bin` (0700) through `su`, and checks each file's size afterwards. No download, and no Tailscale app needed on ellis. Every step goes to `/data/adb/remotedroid/install.log`. |
+| Tailscale | Unpacks the official static release for the phone's CPU (`1.104.7`; the APK carries both the arm64 and 32-bit arm archives and picks one from the first supported ABI), checks its pinned SHA-256, streams `tailscaled` + `tailscale` into `/data/adb/remotedroid/bin` (0700) through `su`, and checks each file's size afterwards. No download, and no Tailscale app needed on ellis. Every step goes to `/data/adb/remotedroid/install.log`. |
 | Sign-in | Starts the daemon once and shows the tailnet login link. Approve it, and the app records ellis's tailnet address as the controller address. |
 
 Everything it did is echoed into the status block, so a failed step is visible instead of
@@ -70,6 +71,10 @@ last install .. 2026-12-03 09:14 ok — Tailscale 1.104.7 installed in /data/adb
 tailnet ....... 100.x.y.z
 controller addr 100.x.y.z
 ```
+
+The `abi` line is what the phone reports for itself. A 32-bit Android userspace on 64-bit
+hardware reads something like `armeabi-v7a, armeabi`, and the install log then names the
+archive it chose (`using tailscale_1.104.7_arm.tgz`).
 
 `last install` is the outcome of the most recent **Install / repair Tailscale** run and it
 survives the screen being redrawn, so a failure cannot scroll past unseen. When it says
@@ -297,10 +302,11 @@ copied offer text. Nothing leaves the phone unless you pick an app in the share 
 
 ## 9. Known gaps while testing
 
-- **Only arm64** is covered by the Tailscale install (both phones are arm64). A different ABI
-  is refused with a clear message rather than installing the wrong binary. The bundled archive
-  is 36 MB, which is why the device APK is about 38 MB — that is the entire cost of not
-  downloading on the phone.
+- **ARM only** (arm64-v8a, or armeabi-v7a/armeabi): any other ABI is refused with a clear
+  message rather than installing the wrong binary. Both archives ship in the APK — about
+  36 MB each, which is why the device APK is about 77 MB — and that is the entire cost of not
+  downloading on the phone. A 32-bit userspace on 64-bit hardware (ellis reports
+  `armeabi-v7a, armeabi`) gets the 32-bit build.
 - **The controller still needs the Tailscale app on the S23** to reach a tailnet address (or use
   the USB-C cable, which needs no tunnel at all). Only ellis is freed from the app.
 - The **USB-C cable path is untested**: whether two phones negotiate the host/device role on a

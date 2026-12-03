@@ -163,12 +163,13 @@ class MainActivity : Activity() {
                 appendLine("device name ... ${state.nodeHostname}")
                 appendLine("tailscale ..... ${tailscale.ifEmpty { "not installed" }}")
                 appendLine("last install .. ${state.lastInstall.ifEmpty { "no attempt recorded" }}")
+                appendLine("abi ........... ${TailscaleInstaller.abiSummary()}")
                 appendLine(
                     "binaries ...... " +
-                        if (TailscaleInstaller.hasBundledArchive(applicationContext)) {
-                            "bundled in this APK"
-                        } else {
-                            "downloaded on demand (this build has none)"
+                        when {
+                            !TailscaleInstaller.isSupported() -> "no ARM build for this phone (see last install)"
+                            TailscaleInstaller.hasBundledArchive(applicationContext) -> "bundled in this APK"
+                            else -> "downloaded on demand (this build has none)"
                         }
                 )
                 appendLine("tailnet ....... ${address.ifEmpty { login.ifEmpty { "not signed in" } }}")

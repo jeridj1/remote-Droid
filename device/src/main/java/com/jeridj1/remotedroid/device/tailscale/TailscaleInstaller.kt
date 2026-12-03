@@ -15,10 +15,12 @@ import java.net.URL
 /**
  * Puts `tailscale` and `tailscaled` on the phone without the owner ever running `adb push`.
  *
- * The binaries are Tailscale's own official static Linux arm64 release. That build is fully
- * static and, from 1.104 on, carries Tailscale's `androidbin` support: it resolves DNS through
- * Android's `dnsproxyd` (there is no `/etc/resolv.conf` on Android) and trusts Android's
- * system CA store. Nothing here patches or bundles Tailscale source; the download is pinned by
+ * The binaries are Tailscale's own official static Linux releases, one archive per ARM
+ * flavour: `arm64` for 64-bit phones, and `arm` for phones whose Android userspace is 32-bit
+ * (a 64-bit kernel with an `armeabi-v7a` userspace can only run the 32-bit build). Both are
+ * fully static and, from 1.104 on, carry Tailscale's `androidbin` support: they resolve DNS
+ * through Android's `dnsproxyd` (there is no `/etc/resolv.conf` on Android) and trust
+ * Android's system CA store. Nothing here patches or bundles Tailscale source; the download is pinned by
  * version *and* SHA-256, so a changed or substituted file is refused before anything is
  * installed.
  *
@@ -28,20 +30,16 @@ import java.net.URL
  */
 object TailscaleInstaller {
 
-    /** Pinned release. Bump [SHA256] with it. */
+    /** Pinned release. Bump both checksums with it. */
     const val VERSION = "1.104.7"
 
-    private const val ARCH = "arm64"
-    private const val ARCHIVE_NAME = "tailscale_${VERSION}_${ARCH}.tgz"
-    private const val DOWNLOAD_URL = "https://pkgs.tailscale.com/stable/$ARCHIVE_NAME"
-    private const val SHA256 = "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
+    /** 64-bit ARM, used when the phone's first ABI is `arm64-v8a`. */
+    private const val ARCH_ARM64 = "arm64"
+    private const val SHA256_ARM64 = "d6bed2720310b328b861f943d7b4016c5358a9bad60575eb51e8143b79068484"
 
-    /**
-     * The same archive, bundled into the APK's assets by the CI build so that installing on
-     * the phone needs no network at all. A local build without the asset falls back to the
-     * pinned download below.
-     */
-    private const val BUNDLED_ASSET = ARCHIVE_NAME
+    /** 32-bit ARM, used when the phone's first ABI is `armeabi-v7a` or `armeabi`. */
+    private const val ARCH_ARM = "arm"
+    private const val SHA256_ARM = "1c753fef45d497491081db37552b7a2a42c7932292743bf6936cb1a42b6bceb0"
 
     private const val MAX_ARCHIVE_BYTES = 64L * 1024 * 1024
     private const val MIN_BINARY_BYTES = 8L * 1024 * 1024
@@ -50,14 +48,44 @@ object TailscaleInstaller {
 
     data class Outcome(val ok: Boolean, val message: String)
 
-    fun isSupported(): Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a"
+    /**
+     * The archive matching the phone's first supported ABI, or null when it is not ARM.
+     *
+     * The first ABI is what matters: a 32-bit Android userspace on 64-bit hardware (the Moto
+     * G Pure reports `armeabi-v7a, armeabi`) cannot execute the `arm64` build at all.
+     */
+    private fun archFor(abi: String?): String? = when {
+        abi == null -> null
+        abi.startsWith("arm64") -> ARCH_ARM64
+        abi.startsWith("armeabi") -> ARCH_ARM
+        else -> null
+    }
 
-    /** True when this APK carries the archive in its assets (the CI build does). */
-    fun hasBundledArchive(context: Context): Boolean = try {
-        context.assets.open(BUNDLED_ASSET).close()
-        true
-    } catch (_: IOException) {
-        false
+    private fun deviceArch(): String? = archFor(Build.SUPPORTED_ABIS.firstOrNull())
+
+    private fun archiveName(arch: String): String = "tailscale_${VERSION}_$arch.tgz"
+
+    private fun downloadUrl(arch: String): String = "https://pkgs.tailscale.com/stable/${archiveName(arch)}"
+
+    private fun checksum(arch: String): String = if (arch == ARCH_ARM64) SHA256_ARM64 else SHA256_ARM
+
+    /** The ABIs this app sees, for the status screen (`armeabi-v7a, armeabi`). */
+    fun abiSummary(): String = Build.SUPPORTED_ABIS.joinToString()
+
+    fun isSupported(): Boolean = deviceArch() != null
+
+    /**
+     * True when this APK carries the archive this phone needs in its assets (the CI build
+     * does). A local build has none and falls back to the pinned download.
+     */
+    fun hasBundledArchive(context: Context): Boolean {
+        val arch = deviceArch() ?: return false
+        return try {
+            context.assets.open(archiveName(arch)).close()
+            true
+        } catch (_: IOException) {
+            false
+        }
     }
 
     /**
@@ -99,13 +127,16 @@ object TailscaleInstaller {
             onProgress(line)
         }
 
-        if (!isSupported()) {
+        val arch = deviceArch()
+        if (arch == null) {
             return Outcome(
                 false,
-                "Automatic install covers arm64 phones only; this one reports " +
-                    Build.SUPPORTED_ABIS.joinToString() + "."
+                "Automatic install covers ARM phones (arm64-v8a or armeabi-v7a); this one reports " +
+                    abiSummary() + "."
             )
         }
+        val bundleName = archiveName(arch)
+        val sha256 = checksum(arch)
         if (!RootShell.isRootAvailable()) {
             return Outcome(false, "Magisk su is required to install into ${DeviceSetup.BIN_DIR}.")
         }
@@ -114,6 +145,7 @@ object TailscaleInstaller {
             return Outcome(true, "Tailscale $VERSION is already installed.")
         }
         note("starting install; found '$installed' in ${DeviceSetup.BIN_DIR}")
+        note("phone reports ${abiSummary()}; using $bundleName")
 
         // The staging directory is app-private on purpose: root sometimes cannot read the
         // shared external files directory, which made an install fail with no explanation.
@@ -121,18 +153,18 @@ object TailscaleInstaller {
         if (!staging.isDirectory && !staging.mkdirs()) {
             return Outcome(false, "Could not create the staging directory ${staging.absolutePath}.")
         }
-        val archive = File(staging, ARCHIVE_NAME)
+        val archive = File(staging, bundleName)
         var source = ""
 
         try {
             if (hasBundledArchive(context)) {
-                note("this APK carries $ARCHIVE_NAME; copying it out")
+                note("this APK carries $bundleName; copying it out")
                 try {
-                    copyBundled(context, archive) { read, total ->
+                    copyBundled(context, bundleName, archive) { read, total ->
                         reportTransfer("unpacked", read, total, onProgress)
                     }
                     val digest = TailscaleArchive.sha256Hex(archive)
-                    if (digest == SHA256) {
+                    if (digest == sha256) {
                         source = "the copy bundled in this app"
                         note("bundled archive verified (${archive.length()} bytes, sha256 ok)")
                     } else {
@@ -148,16 +180,16 @@ object TailscaleInstaller {
             }
 
             if (source.isEmpty()) {
-                note("downloading $ARCHIVE_NAME (about 36 MB)")
-                download(archive) { read, total -> reportTransfer("downloaded", read, total, onProgress) }
+                note("downloading $bundleName (about 36 MB)")
+                download(archive, arch) { read, total -> reportTransfer("downloaded", read, total, onProgress) }
                 source = "pkgs.tailscale.com"
                 val digest = TailscaleArchive.sha256Hex(archive)
                 note("downloaded archive sha256 $digest")
-                if (digest != SHA256) {
+                if (digest != sha256) {
                     return Outcome(
                         false,
                         "The archive from $source did not match the pinned checksum, so nothing was " +
-                            "installed. Expected $SHA256, got $digest."
+                            "installed. Expected $sha256, got $digest."
                     )
                 }
             }
@@ -247,8 +279,13 @@ object TailscaleInstaller {
     }
 
     /** Copies the archive out of the APK. Used instead of [download] whenever it is present. */
-    private fun copyBundled(context: Context, target: File, onProgress: (Long, Long) -> Unit) {
-        context.assets.open(BUNDLED_ASSET).use { input ->
+    private fun copyBundled(
+        context: Context,
+        assetName: String,
+        target: File,
+        onProgress: (Long, Long) -> Unit
+    ) {
+        context.assets.open(assetName).use { input ->
             FileOutputStream(target).use { output ->
                 val buffer = ByteArray(128 * 1024)
                 var readTotal = 0L
@@ -277,8 +314,8 @@ object TailscaleInstaller {
         }
     }
 
-    private fun download(archive: File, onProgress: (Long, Long) -> Unit) {
-        val connection = (URL(DOWNLOAD_URL).openConnection() as HttpURLConnection).apply {
+    private fun download(archive: File, arch: String, onProgress: (Long, Long) -> Unit) {
+        val connection = (URL(downloadUrl(arch)).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 90_000
             instanceFollowRedirects = true
