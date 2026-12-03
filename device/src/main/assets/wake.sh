@@ -62,6 +62,10 @@ if ip -4 addr show 2>/dev/null | grep -q 'inet 100\.'; then
   log "WARNING a tailnet interface is already up (Tailscale app connected); stop it for this session"
 fi
 
+# No daemon is alive (checked above), so a socket or pid file left behind is stale; remove it
+# so tailscaled binds a fresh one instead of failing with "failed no-socket".
+rm -f "$DIR/tailscaled.pid" "$SOCK"
+
 # --netfilter-mode=off: tailscaled must not touch Android's firewall, which this script owns.
 "$TSD" \
   --state="$DIR/tailscaled.state" \

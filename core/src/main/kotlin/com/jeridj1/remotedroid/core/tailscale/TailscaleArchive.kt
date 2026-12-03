@@ -112,17 +112,22 @@ object TailscaleArchive {
 
                 when (type) {
                     // GNU long name and PAX extended headers are meta entries: read them,
-                    // then keep looking for the real entry.
+                    // skip their block padding, then keep looking for the real entry. Without
+                    // the padding skip the next header is read from the wrong offset and the
+                    // whole archive looks corrupt.
                     'L' -> {
                         pendingLongName = readString(size).trimEnd('\u0000')
+                        finishEntry()
                         continue
                     }
                     'x' -> {
                         pendingPaxPath = paxPath(readString(size))
+                        finishEntry()
                         continue
                     }
                     'g' -> {
                         readString(size)
+                        finishEntry()
                         continue
                     }
                 }

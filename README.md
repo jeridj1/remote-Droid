@@ -61,7 +61,7 @@ scripts, installs Tailscale's official static binaries from the copy bundled ins
 one-time tailnet sign-in, and can bring the session up over a USB-C cable instead of Tailscale.
 
 ```sh
-gradle :core:test                       # 88 tests
+gradle :core:test                       # 89 tests
 gradle :controller:testDebugUnitTest    # 20 tests (ADB transport included)
 ```
 

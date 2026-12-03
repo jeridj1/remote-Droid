@@ -99,7 +99,7 @@ class MainActivity : Activity() {
         })
         content.addView(action("Refresh") { refresh() })
 
-        content.addView(caption("Session log"))
+        content.addView(caption("Folders and logs"))
         logView = TextView(this).apply {
             setTextColor(Color.parseColor("#7F94A6"))
             textSize = 12f
@@ -140,7 +140,11 @@ class MainActivity : Activity() {
             val secret = secretBytes.isNotEmpty()
             val controller = PairingHub.active(this)
             val session = DeviceSetup.sessionState()
+            val rootListing = DeviceSetup.directoryListing(DeviceSetup.ROOT_DIR)
+            val binListing = DeviceSetup.directoryListing(DeviceSetup.BIN_DIR)
             val log = DeviceSetup.readLog()
+            val installLog = DeviceSetup.readInstallLog()
+            val tailscaledLog = DeviceSetup.readTailscaledLog()
             val tailscale = TailscaleInstaller.installedVersion()
             val address = DeviceSetup.sessionIp()
             val login = DeviceSetup.loginState()
@@ -158,6 +162,7 @@ class MainActivity : Activity() {
                 appendLine("owner number .. ${state.allowedSenders.joinToString().ifEmpty { "(unset)" }}")
                 appendLine("device name ... ${state.nodeHostname}")
                 appendLine("tailscale ..... ${tailscale.ifEmpty { "not installed" }}")
+                appendLine("last install .. ${state.lastInstall.ifEmpty { "no attempt recorded" }}")
                 appendLine(
                     "binaries ...... " +
                         if (TailscaleInstaller.hasBundledArchive(applicationContext)) {
@@ -175,9 +180,23 @@ class MainActivity : Activity() {
                 append("controller .... ")
                 append(controller?.let { "${it.label}\n                ${it.fingerprint}" } ?: "(none paired)")
             }
+            val details = buildString {
+                appendLine("--- ${DeviceSetup.ROOT_DIR} ---")
+                appendLine(rootListing.ifEmpty { "(missing, or root cannot read it)" })
+                appendLine("--- ${DeviceSetup.BIN_DIR} ---")
+                appendLine(binListing.ifEmpty { "(missing or empty)" })
+                appendLine("--- session log (last 25 lines) ---")
+                appendLine(log.ifBlank { "no entries yet" })
+                appendLine("--- install log (last 20 lines) ---")
+                appendLine(installLog.ifBlank { "no install attempt recorded" })
+                if (tailscaledLog.isNotBlank()) {
+                    appendLine("--- tailscaled.log (last 10 lines) ---")
+                    appendLine(tailscaledLog)
+                }
+            }
             runOnUiThread {
                 statusView.text = summary
-                logView.text = log.ifBlank { "no entries yet" }
+                logView.text = details
             }
         }.start()
     }
@@ -206,8 +225,7 @@ class MainActivity : Activity() {
             if (installed == TailscaleInstaller.VERSION) {
                 progress("tailscale $installed already installed")
             } else {
-                val outcome = TailscaleInstaller.install(this) { progress(it) }
-                progress(outcome.message)
+                TailscaleInstaller.install(this) { progress(it) }
             }
 
             val address = DeviceSetup.sessionIp()
@@ -229,8 +247,7 @@ class MainActivity : Activity() {
     private fun installTailscale() {
         if (!begin("installing tailscale")) return
         Thread {
-            val outcome = TailscaleInstaller.install(this) { progress(it) }
-            progress(outcome.message)
+            TailscaleInstaller.install(this) { progress(it) }
             end()
         }.start()
     }
@@ -518,7 +535,7 @@ class MainActivity : Activity() {
         appendLine()
         appendLine(statusView.text?.toString().orEmpty())
         appendLine()
-        append("--- session log (last 25 lines) ---\n")
+        append("--- folders and logs ---\n")
         append(logView.text?.toString().orEmpty())
     }
 

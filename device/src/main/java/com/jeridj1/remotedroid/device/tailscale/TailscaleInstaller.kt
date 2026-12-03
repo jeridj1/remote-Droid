@@ -5,6 +5,7 @@ import android.os.Build
 import com.jeridj1.remotedroid.core.tailscale.TailscaleArchive
 import com.jeridj1.remotedroid.device.root.DeviceSetup
 import com.jeridj1.remotedroid.device.root.RootShell
+import com.jeridj1.remotedroid.device.wake.WakeState
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -20,6 +21,10 @@ import java.net.URL
  * system CA store. Nothing here patches or bundles Tailscale source; the download is pinned by
  * version *and* SHA-256, so a changed or substituted file is refused before anything is
  * installed.
+ *
+ * Every step is written to `/data/adb/remotedroid/install.log` and the outcome is kept for the
+ * status screen, because the owner cannot browse `/data/adb` and a failed install used to
+ * leave nothing behind but the words "not installed".
  */
 object TailscaleInstaller {
 
@@ -75,6 +80,25 @@ object TailscaleInstaller {
      * (background) thread with short human-readable lines.
      */
     fun install(context: Context, onProgress: (String) -> Unit): Outcome {
+        val outcome = try {
+            installVerified(context, onProgress)
+        } catch (error: Exception) {
+            Outcome(false, "${error.javaClass.simpleName}: ${error.message}")
+        }
+        WakeState(context).recordInstall(outcome.ok, outcome.message)
+        DeviceSetup.appendInstallLog(
+            "result ${if (outcome.ok) "ok" else "FAILED"}: ${outcome.message.replace('\n', ' ')}"
+        )
+        onProgress(outcome.message)
+        return outcome
+    }
+
+    private fun installVerified(context: Context, onProgress: (String) -> Unit): Outcome {
+        fun note(line: String) {
+            DeviceSetup.appendInstallLog(line)
+            onProgress(line)
+        }
+
         if (!isSupported()) {
             return Outcome(
                 false,
@@ -89,36 +113,56 @@ object TailscaleInstaller {
         if (installed == VERSION) {
             return Outcome(true, "Tailscale $VERSION is already installed.")
         }
+        note("starting install; found '$installed' in ${DeviceSetup.BIN_DIR}")
 
-        val staging = File(context.getExternalFilesDir(null) ?: context.filesDir, "tailscale")
+        // The staging directory is app-private on purpose: root sometimes cannot read the
+        // shared external files directory, which made an install fail with no explanation.
+        val staging = File(context.filesDir, "tailscale")
+        if (!staging.isDirectory && !staging.mkdirs()) {
+            return Outcome(false, "Could not create the staging directory ${staging.absolutePath}.")
+        }
         val archive = File(staging, ARCHIVE_NAME)
-        return try {
-            staging.mkdirs()
-            val source = if (hasBundledArchive(context)) {
-                onProgress("unpacking the Tailscale binaries that ship inside this app")
-                copyBundled(context, archive) { read, total ->
-                    reportTransfer("unpacked", read, total, onProgress)
+        var source = ""
+
+        try {
+            if (hasBundledArchive(context)) {
+                note("this APK carries $ARCHIVE_NAME; copying it out")
+                try {
+                    copyBundled(context, archive) { read, total ->
+                        reportTransfer("unpacked", read, total, onProgress)
+                    }
+                    val digest = TailscaleArchive.sha256Hex(archive)
+                    if (digest == SHA256) {
+                        source = "the copy bundled in this app"
+                        note("bundled archive verified (${archive.length()} bytes, sha256 ok)")
+                    } else {
+                        note("bundled archive does NOT match the checksum (got $digest); trying the download")
+                        archive.delete()
+                    }
+                } catch (error: Exception) {
+                    note("copying the bundled archive failed: ${error.javaClass.simpleName}: ${error.message}")
+                    archive.delete()
                 }
-                "the copy bundled in this app"
             } else {
-                onProgress("this build has no bundled copy; downloading $ARCHIVE_NAME (about 36 MB)")
-                download(archive) { read, total ->
-                    reportTransfer("downloaded", read, total, onProgress)
+                note("this build has no bundled archive")
+            }
+
+            if (source.isEmpty()) {
+                note("downloading $ARCHIVE_NAME (about 36 MB)")
+                download(archive) { read, total -> reportTransfer("downloaded", read, total, onProgress) }
+                source = "pkgs.tailscale.com"
+                val digest = TailscaleArchive.sha256Hex(archive)
+                note("downloaded archive sha256 $digest")
+                if (digest != SHA256) {
+                    return Outcome(
+                        false,
+                        "The archive from $source did not match the pinned checksum, so nothing was " +
+                            "installed. Expected $SHA256, got $digest."
+                    )
                 }
-                "pkgs.tailscale.com"
             }
 
-            onProgress("checking the pinned SHA-256")
-            val digest = TailscaleArchive.sha256Hex(archive)
-            if (digest != SHA256) {
-                return Outcome(
-                    false,
-                    "The archive from $source did not match the pinned checksum, so nothing was " +
-                        "installed. Expected $SHA256, got $digest."
-                )
-            }
-
-            onProgress("unpacking tailscaled and tailscale")
+            note("unpacking tailscaled and tailscale")
             val files = TailscaleArchive.extract(
                 archive,
                 setOf("tailscaled", "tailscale"),
@@ -135,35 +179,44 @@ object TailscaleInstaller {
                     return Outcome(false, "${binary.name} unpacked to ${binary.length()} bytes; refusing it.")
                 }
             }
+            note("unpacked tailscaled ${daemon.length()} bytes, tailscale ${cli.length()} bytes")
 
-            onProgress("installing into ${DeviceSetup.BIN_DIR}")
-            val directory = DeviceSetup.BIN_DIR
-            val copied = RootShell.run(
-                "mkdir -p $directory && chmod 700 $directory && " +
-                    "cp '${daemon.absolutePath}' $directory/tailscaled && " +
-                    "cp '${cli.absolutePath}' $directory/tailscale && " +
-                    "chmod 700 $directory/tailscaled $directory/tailscale && " +
-                    "chown 0:0 $directory $directory/tailscaled $directory/tailscale && " +
-                    "$directory/tailscaled --version",
-                timeoutMs = 120_000
-            )
-            if (!copied.ok) {
-                // Some su domains cannot read the app's storage; stream the bytes in instead.
-                onProgress("root cannot read the staging directory; streaming the binaries in")
-                RootShell.run("mkdir -p $directory && chmod 700 $directory")
-                val daemonWrite = RootShell.writeFileFrom("$directory/tailscaled", daemon, mode = "700")
-                val cliWrite = RootShell.writeFileFrom("$directory/tailscale", cli, mode = "700")
-                if (!daemonWrite.ok || !cliWrite.ok) {
+            val prepared = RootShell.run("mkdir -p ${DeviceSetup.BIN_DIR} && chmod 700 ${DeviceSetup.BIN_DIR}")
+            if (!prepared.ok) {
+                return Outcome(
+                    false,
+                    "Could not create ${DeviceSetup.BIN_DIR}: ${prepared.output.take(300)}"
+                )
+            }
+
+            // Stream each binary through `su` stdin. This needs nothing from the app sandbox
+            // to be readable by root, and both files land with a rename, so a half-written
+            // binary is never left behind for the wake script to execute.
+            for ((name, file) in listOf("tailscaled" to daemon, "tailscale" to cli)) {
+                note("writing $name (${file.length()} bytes) into ${DeviceSetup.BIN_DIR}")
+                val write = RootShell.writeFileFrom("${DeviceSetup.BIN_DIR}/$name", file, mode = "700")
+                if (!write.ok) {
                     return Outcome(
                         false,
-                        "Installing failed:\n${(daemonWrite.output + "\n" + cliWrite.output).take(400)}"
+                        "Writing $name into ${DeviceSetup.BIN_DIR} failed (exit ${write.exitCode}):\n" +
+                            write.output.take(400)
                     )
                 }
-                RootShell.run("chown 0:0 $directory/tailscaled $directory/tailscale")
-                val version = RootShell.run("$directory/tailscaled --version", timeoutMs = 20_000)
-                if (!version.ok) {
-                    return Outcome(false, "Installed, but the daemon will not run:\n${version.output.take(400)}")
+                val size = installedSize("${DeviceSetup.BIN_DIR}/$name")
+                if (size != file.length()) {
+                    return Outcome(
+                        false,
+                        "$name landed as $size bytes instead of ${file.length()}; " +
+                            "the copy through root did not complete."
+                    )
                 }
+            }
+            RootShell.run("chown 0:0 ${DeviceSetup.BIN_DIR} ${DeviceSetup.BIN_DIR}/tailscaled ${DeviceSetup.BIN_DIR}/tailscale")
+
+            val run = RootShell.run("${DeviceSetup.BIN_DIR}/tailscaled --version", timeoutMs = 20_000)
+            note("tailscaled --version exit ${run.exitCode}: ${run.output.take(200)}")
+            if (!run.ok) {
+                return Outcome(false, "Installed both files, but tailscaled will not run:\n${run.output.take(400)}")
             }
 
             writeNotices(context)
@@ -171,14 +224,20 @@ object TailscaleInstaller {
             if (version != VERSION) {
                 return Outcome(false, "Installed, but the daemon reports '$version' instead of $VERSION.")
             }
-            Outcome(true, "Tailscale $VERSION installed in ${DeviceSetup.BIN_DIR} (from $source).")
-        } catch (error: Exception) {
-            Outcome(false, "${error.javaClass.simpleName}: ${error.message}")
+            return Outcome(true, "Tailscale $VERSION installed in ${DeviceSetup.BIN_DIR} (from $source).")
         } finally {
             archive.delete()
             File(staging, "tailscaled").delete()
             File(staging, "tailscale").delete()
         }
+    }
+
+    /** Size of an installed file according to root, or -1 when it cannot be read. */
+    private fun installedSize(path: String): Long {
+        val result = RootShell.run("stat -c %s $path 2>/dev/null || wc -c < $path", timeoutMs = 10_000)
+        return result.output.lineSequence()
+            .mapNotNull { it.trim().toLongOrNull() }
+            .firstOrNull() ?: -1L
     }
 
     private fun writeNotices(context: Context) {
@@ -223,7 +282,7 @@ object TailscaleInstaller {
             connectTimeout = 20_000
             readTimeout = 90_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "RemoteDroid/${VERSION}")
+            setRequestProperty("User-Agent", "RemoteDroid/$VERSION")
         }
         try {
             val code = connection.responseCode

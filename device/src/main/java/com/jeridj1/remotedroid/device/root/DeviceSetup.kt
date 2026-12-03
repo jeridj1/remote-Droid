@@ -15,6 +15,8 @@ object DeviceSetup {
     const val ROOT_DIR = "/data/adb/remotedroid"
     const val SECRET_FILE = "$ROOT_DIR/wake.secret"
     const val LOG_FILE = "$ROOT_DIR/session.log"
+    const val INSTALL_LOG_FILE = "$ROOT_DIR/install.log"
+    const val TAILSCALED_LOG_FILE = "$ROOT_DIR/tailscaled.log"
     const val STATE_FILE = "$ROOT_DIR/session.state"
 
     /** Tailscale binaries installed by the app from Tailscale's official static release. */
@@ -120,8 +122,38 @@ object DeviceSetup {
 
     fun loginState(): String = RootShell.readPrivateFile(LOGIN_STATE_FILE).trim()
 
-    fun readLog(): String {
-        val result = RootShell.run("tail -n 25 $LOG_FILE", timeoutMs = 6_000)
+    fun readLog(): String = tail(LOG_FILE, 25)
+
+    fun readInstallLog(): String = tail(INSTALL_LOG_FILE, 20)
+
+    fun readTailscaledLog(): String = tail(TAILSCALED_LOG_FILE, 10)
+
+    /** Records an install/provisioning step the owner may need to send off the phone. */
+    fun appendInstallLog(message: String) {
+        val flat = message.replace('\n', ' ').trim()
+        if (flat.isEmpty()) return
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+            .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+            .format(java.util.Date())
+        RootShell.appendLine(INSTALL_LOG_FILE, "$stamp $flat")
+    }
+
+    /**
+     * `ls -l` of a root-only directory, one entry per line, or an empty string when it is not
+     * there. The owner cannot browse `/data/adb` with a file manager, so the app prints it.
+     */
+    fun directoryListing(directory: String): String {
+        val result = RootShell.run("ls -l $directory 2>&1", timeoutMs = 8_000)
+        if (!result.ok) return ""
+        return result.output.lineSequence()
+            .drop(1)                       // the "total N" line
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+    }
+
+    private fun tail(path: String, lines: Int): String {
+        val result = RootShell.run("tail -n $lines $path", timeoutMs = 6_000)
         return if (result.ok) result.output else ""
     }
 

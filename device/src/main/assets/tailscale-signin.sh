@@ -40,35 +40,36 @@ if [ ! -x "$TSD" ] || [ ! -x "$TSC" ]; then
   exit 1
 fi
 
-if [ -f "$DIR/session.state" ] && [ "$(cat "$DIR/session.state")" = "active" ]; then
-  log "refusing to sign in while a session is active"
+# Only a running tailscaled is a real conflict: its socket and the one this script wants are
+# the same file. An active session that is not using Tailscale (the USB cable link) is fine.
+if [ -f "$DIR/tailscaled.pid" ] && kill -0 "$(cat "$DIR/tailscaled.pid")" 2>/dev/null; then
+  log "refusing to sign in while a session's tailscaled is running"
   echo "failed session-active" > "$STATE"
-  echo "A session is active. Close it first, then sign in."
+  echo "A session is using Tailscale right now. Tap 'Close remote session', then sign in again."
   exit 1
 fi
 
-if [ -f "$DIR/tailscaled.pid" ] && kill -0 "$(cat "$DIR/tailscaled.pid")" 2>/dev/null; then
-  log "reusing tailscaled pid $(cat "$DIR/tailscaled.pid")"
-else
-  "$TSD" \
-    --state="$DIR/tailscaled.state" \
-    --socket="$SOCK" \
-    --tun="$IFACE" \
-    --netfilter-mode=off \
-    >> "$DIR/tailscaled.log" 2>&1 &
-  echo $! > "$DIR/tailscaled.pid"
-  i=0
-  while [ $i -lt 15 ]; do
-    [ -S "$SOCK" ] && break
-    sleep 1
-    i=$((i + 1))
-  done
-  if [ ! -S "$SOCK" ]; then
-    log "control socket never appeared"
-    echo "failed no-socket" > "$STATE"
-    echo "tailscaled did not start. See $DIR/tailscaled.log."
-    exit 1
-  fi
+# No daemon is running (checked above), so anything left over is stale: remove the socket
+# and pid so tailscaled binds a fresh one instead of failing on a dead one.
+rm -f "$DIR/tailscaled.pid" "$SOCK"
+"$TSD" \
+  --state="$DIR/tailscaled.state" \
+  --socket="$SOCK" \
+  --tun="$IFACE" \
+  --netfilter-mode=off \
+  >> "$DIR/tailscaled.log" 2>&1 &
+echo $! > "$DIR/tailscaled.pid"
+i=0
+while [ $i -lt 15 ]; do
+  [ -S "$SOCK" ] && break
+  sleep 1
+  i=$((i + 1))
+done
+if [ ! -S "$SOCK" ]; then
+  log "control socket never appeared"
+  echo "failed no-socket" > "$STATE"
+  echo "tailscaled did not start. See $DIR/tailscaled.log."
+  exit 1
 fi
 
 IP=$("$TSC" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)

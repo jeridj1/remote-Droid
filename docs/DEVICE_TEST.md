@@ -51,7 +51,7 @@ That one button does everything that used to be a terminal session:
 | Permissions | Asks for `RECEIVE_SMS` and `CAMERA`. |
 | Root scripts | Writes `/data/adb/remotedroid/{wake.sh,session-stop.sh,run-command.sh,tailscale-signin.sh,usb-link.sh}` (0700) and creates `wake.secret` (0600). |
 | Device name | Writes `/data/adb/remotedroid/hostname` (`ellis` by default; change it with **Set device name**). |
-| Tailscale | Unpacks the official static arm64 release (`1.104.7`) that ships inside the APK, checks its pinned SHA-256, and installs `tailscaled` + `tailscale` into `/data/adb/remotedroid/bin` (0700). No download, and no Tailscale app needed on ellis. |
+| Tailscale | Unpacks the official static arm64 release (`1.104.7`) that ships inside the APK, checks its pinned SHA-256, streams `tailscaled` + `tailscale` into `/data/adb/remotedroid/bin` (0700) through `su`, and checks each file's size afterwards. No download, and no Tailscale app needed on ellis. Every step goes to `/data/adb/remotedroid/install.log`. |
 | Sign-in | Starts the daemon once and shows the tailnet login link. Approve it, and the app records ellis's tailnet address as the controller address. |
 
 Everything it did is echoed into the status block, so a failed step is visible instead of
@@ -66,9 +66,15 @@ camera perm ... granted
 owner number .. (unset)
 device name ... ellis
 tailscale ..... 1.104.7
+last install .. 2026-12-03 09:14 ok — Tailscale 1.104.7 installed in /data/adb/remotedroid/bin (from the copy bundled in this app).
 tailnet ....... 100.x.y.z
 controller addr 100.x.y.z
 ```
+
+`last install` is the outcome of the most recent **Install / repair Tailscale** run and it
+survives the screen being redrawn, so a failure cannot scroll past unseen. When it says
+`FAILED` the message is the reason: no root, a size or checksum mismatch, `tailscaled`
+refusing to start, or the exact `su` error from writing the file.
 
 Two things it cannot do for you:
 
@@ -209,8 +215,9 @@ adb shell su -c 'sh /data/adb/remotedroid/session-stop.sh'
 
 1. `su` from the app (**One-tap setup**) and from `adb shell` runs with no prompt after the
    Magisk grant.
-2. **Install / repair Tailscale** ends with `Tailscale 1.104.7 installed`, and
-   `/data/adb/remotedroid/bin/tailscaled --version` agrees.
+2. **Install / repair Tailscale** ends with `Tailscale 1.104.7 installed` and the status block
+   reads `tailscale ..... 1.104.7`. If it does not, `last install` on the same screen says why,
+   and the log section below it shows the folder listings and `install.log`.
 3. **Sign in to Tailscale** shows a `login.tailscale.com` link; after approving it the status
    block shows a `100.x.y.z` address and the controller address matches it.
 4. `wake.sh` gives the same tailnet address, and port 5555 answers from the S23 over the
@@ -249,7 +256,7 @@ adb shell su -c 'ip -4 addr show'
 
 | `session.state` | Meaning |
 | --- | --- |
-| `failed no-binaries` | `/data/adb/remotedroid/bin` is empty — **Install / repair Tailscale** |
+| `failed no-binaries` | `/data/adb/remotedroid/bin` is empty — **Install / repair Tailscale**; `last install` and `install.log` say why |
 | `failed no-socket` | `tailscaled` did not start; read `tailscaled.log` |
 | `failed no-address` | The node needs a sign-in — **Sign in to Tailscale**, then wake again |
 | `failed no-tun` | The kernel has no `/dev/net/tun`; this build cannot host a tailnet interface |
@@ -258,6 +265,11 @@ adb shell su -c 'ip -4 addr show'
 The ellis app's own screen shows the last 25 log lines plus `session`, `last wake` and
 `wake counter`, which is usually enough to tell “SMS never arrived” (counter unchanged) from
 “scripts failed” (`failed`).
+
+You do not need a file manager or `adb` to see the root folder: the app prints an `ls -l` of
+`/data/adb/remotedroid` and of `/data/adb/remotedroid/bin`, then the session log, `install.log`
+and the tail of `tailscaled.log` in its **Folders and logs** section. That whole section is
+selectable and is included in every copy/save/share of the diagnostics.
 
 `last wake` is written in plain language; it is the first thing to read:
 
@@ -272,11 +284,11 @@ The ellis app's own screen shows the last 25 log lines plus `session`, `last wak
 ### Getting a report off ellis without a cable
 
 Reading a log should not need a computer. The status and log text on ellis is selectable, and
-under **Session log** there are three buttons:
+under **Folders and logs** there are three buttons:
 
 | Button | What it does |
 | --- | --- |
-| **Copy status and log** | Puts the status block and the last 25 log lines on the clipboard, ready to paste into a message to yourself. |
+| **Copy status and log** | Puts the status block, the two folder listings and the log tails on the clipboard, ready to paste into a message to yourself. |
 | **Save status and log…** | Opens the system file picker (Documents by default) and writes `remotedroid-diagnostics-<stamp>.txt`. No storage permission is involved. |
 | **Share status and log…** | Sends the same text through the share sheet — Quick Share to the S23, email to yourself, or a message. |
 

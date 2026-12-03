@@ -63,6 +63,21 @@ class TailscaleArchiveTest {
     }
 
     @Test
+    fun skipsPaddingAfterAGnuLongNameEntry() {
+        val longName = "tailscale_1.104.7_arm64/" + "nested/".repeat(12) + "tailscaled"
+        assertTrue("the name must be too long for a ustar field", longName.length > 100)
+        val payload = ByteArray(700) { (it % 13).toByte() }
+        val archive = gzip(tarWithLongName(longName, payload))
+
+        val entry = TailscaleArchive.entries(archive).single()
+        assertEquals(longName, entry.path)
+        assertEquals(700L, entry.size)
+
+        val extracted = TailscaleArchive.extract(archive, setOf("tailscaled"), temporary.newFolder())
+        assertArrayEquals(payload, extracted.getValue("tailscaled").readBytes())
+    }
+
+    @Test
     fun honorsTheEntrySizeCap() {
         val archive = gzip(tar("pkg/tailscaled" to ByteArray(4096)))
 
@@ -124,34 +139,59 @@ class TailscaleArchiveTest {
     private fun tar(vararg entries: Pair<String, ByteArray>): ByteArray {
         val out = ByteArrayOutputStream()
         for ((name, data) in entries) {
-            val header = ByteArray(TailscaleArchive.BLOCK)
-            putText(header, 0, 100, name.substringAfterLast('/'))
             val directory = name.substringBeforeLast('/', "")
             if (directory.length > 100) error("prefix too long for this test writer")
-            putText(header, 345, 155, directory)
-            putOctal(header, 100, 8, 0b110100100)   // 0644
-            putOctal(header, 108, 8, 0)
-            putOctal(header, 116, 8, 0)
-            putOctal(header, 124, 12, data.size.toLong())
-            putOctal(header, 136, 12, 0)
-            header[156] = (if (name.endsWith('/')) '5' else '0').code.toByte()
-            putText(header, 257, 6, "ustar")
-            header[262] = '0'.code.toByte()
-            header[263] = '0'.code.toByte()
-            for (index in 148..155) header[index] = ' '.code.toByte()
-            var sum = 0L
-            for (byte in header) sum += byte.toLong() and 0xFF
-            // Canonical checksum layout: six octal digits, NUL, space.
-            putText(header, 148, 6, sum.toString(8).padStart(6, '0'))
-            header[154] = 0
-            header[155] = ' '.code.toByte()
-
-            out.write(header)
+            val type = if (name.endsWith('/')) '5' else '0'
+            out.write(header(name.substringAfterLast('/'), directory, data.size.toLong(), type))
             out.write(data)
-            out.write(ByteArray(((TailscaleArchive.BLOCK - data.size % TailscaleArchive.BLOCK) % TailscaleArchive.BLOCK)))
+            out.write(ByteArray(padding(data.size)))
         }
         out.write(ByteArray(TailscaleArchive.BLOCK * 2))
         return out.toByteArray()
+    }
+
+    /**
+     * A GNU long-name (`L`) meta entry followed by the real entry. The meta body is sized so
+     * it needs block padding, which is exactly what a reader that forgets the padding trips on.
+     */
+    private fun tarWithLongName(name: String, data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        val longBody = (name + "\u0000").toByteArray(Charsets.UTF_8)
+        require(longBody.size % TailscaleArchive.BLOCK != 0) { "padding would not be exercised" }
+        out.write(header("././@LongLink", "", longBody.size.toLong(), 'L'))
+        out.write(longBody)
+        out.write(ByteArray(padding(longBody.size)))
+        out.write(header(name.substringAfterLast('/'), "", data.size.toLong(), '0'))
+        out.write(data)
+        out.write(ByteArray(padding(data.size)))
+        out.write(ByteArray(TailscaleArchive.BLOCK * 2))
+        return out.toByteArray()
+    }
+
+    private fun padding(size: Int): Int =
+        (TailscaleArchive.BLOCK - size % TailscaleArchive.BLOCK) % TailscaleArchive.BLOCK
+
+    private fun header(name: String, directory: String, size: Long, type: Char): ByteArray {
+        val header = ByteArray(TailscaleArchive.BLOCK)
+        putText(header, 0, 100, name)
+        putText(header, 345, 155, directory)
+        putOctal(header, 100, 8, 0b110100100)   // 0644
+        putOctal(header, 108, 8, 0)
+        putOctal(header, 116, 8, 0)
+        putOctal(header, 124, 12, size)
+        putOctal(header, 136, 12, 0)
+        header[156] = type.code.toByte()
+        putText(header, 257, 6, "ustar")
+        header[262] = '0'.code.toByte()
+        header[263] = '0'.code.toByte()
+        for (index in 148..155) header[index] = ' '.code.toByte()
+        var sum = 0L
+        for (byte in header) sum += byte.toLong() and 0xFF
+        // Canonical checksum layout: six octal digits, NUL, space.
+        putText(header, 148, 6, sum.toString(8).padStart(6, '0'))
+        header[154] = 0
+        header[155] = ' '.code.toByte()
+        return header
     }
 
     private fun putText(target: ByteArray, offset: Int, length: Int, value: String) {

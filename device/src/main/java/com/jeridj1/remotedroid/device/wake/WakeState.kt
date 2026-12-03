@@ -58,6 +58,22 @@ class WakeState(context: Context) {
         get() = prefs.getString(KEY_LAST_IGNORED, null)
         private set(value) = prefs.edit().putString(KEY_LAST_IGNORED, value).apply()
 
+    /**
+     * The last Tailscale install attempt, verbatim, so the reason survives the screen being
+     * redrawn: the progress text used to be the only record of a failure and it vanished on
+     * the next refresh.
+     */
+    var lastInstall: String
+        get() = prefs.getString(KEY_LAST_INSTALL, "") ?: ""
+        private set(value) = prefs.edit().putString(KEY_LAST_INSTALL, value).apply()
+
+    fun recordInstall(ok: Boolean, message: String) {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+            .format(java.util.Date())
+        val flat = message.replace('\n', ' ').trim()
+        lastInstall = "$stamp ${if (ok) "ok" else "FAILED"} — $flat"
+    }
+
     fun recordAccepted(counter: Long) {
         lastAcceptedCounter = counter
         lastEvent = "wake #$counter accepted"
@@ -109,5 +125,6 @@ class WakeState(context: Context) {
         const val KEY_COUNTER = "last_accepted_counter"
         const val KEY_LAST_EVENT = "last_event"
         const val KEY_LAST_IGNORED = "last_ignored"
+        const val KEY_LAST_INSTALL = "last_install"
     }
 }

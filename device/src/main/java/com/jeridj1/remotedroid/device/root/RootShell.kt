@@ -44,6 +44,13 @@ object RootShell {
         return run("mkdir -p $directory && echo $encoded | base64 -d > $path && chmod $mode $path")
     }
 
+    /** Appends one line to [path] via base64, so quoting in the line cannot break the shell. */
+    fun appendLine(path: String, line: String): ShellResult {
+        val encoded = Base64.encodeToString((line + "\n").toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val directory = path.substringBeforeLast('/')
+        return run("mkdir -p $directory && echo $encoded | base64 -d >> $path")
+    }
+
     fun readPrivateFile(path: String): String {
         val result = run("cat $path", timeoutMs = 6_000)
         return if (result.ok) result.output else ""
