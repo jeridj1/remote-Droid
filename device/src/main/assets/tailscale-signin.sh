@@ -52,6 +52,19 @@ fi
 # No daemon is running (checked above), so anything left over is stale: remove the socket
 # and pid so tailscaled binds a fresh one instead of failing on a dead one.
 rm -f "$DIR/tailscaled.pid" "$SOCK"
+
+# netd routes fwmark 0x80000 (tailscaled marks its own sockets with it) into the `main` table,
+# which has no default route, so the daemon cannot reach the control plane and no login URL is
+# ever produced. Send that mark to the table that currently carries the default route.
+ROUTE_TABLE=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* table \([A-Za-z0-9_.]*\).*/\1/p' | head -n 1)
+[ -n "$ROUTE_TABLE" ] || ROUTE_TABLE=main
+ip rule del pref 5200 2>/dev/null
+if ip rule add pref 5200 fwmark 0x80000/0xff0000 lookup "$ROUTE_TABLE" 2>/dev/null; then
+  log "routing rule: fwmark 0x80000 -> table $ROUTE_TABLE"
+else
+  log "could not install fwmark routing rule for table $ROUTE_TABLE"
+fi
+
 # Netfilter is a `tailscale up` setting. tailscaled rejects it as an unknown flag, prints usage,
 # and exits, which then surfaces as a missing control socket.
 "$TSD" \

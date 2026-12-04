@@ -28,6 +28,12 @@ for iface in "$IFACE" rndis0 usb0 wlan0 rmnet_data0 rmnet_data1 rmnet_data2; do
 done
 log "firewall rules removed"
 
+# wake.sh installs a pref-5200 rule so tailscaled's fwmark reaches the default route table;
+# drop it again so a dormant phone has no extra routing state.
+if ip rule del pref 5200 2>/dev/null; then
+  log "fwmark routing rule removed"
+fi
+
 # usb-link.sh switched the USB gadget to RNDIS for the cable link; put back whatever was
 # there before (normally mtp,adb) so the port is still a normal USB device afterwards.
 if [ -f "$DIR/usb.prev" ]; then

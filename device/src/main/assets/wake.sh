@@ -67,6 +67,20 @@ fi
 # so tailscaled binds a fresh one instead of failing with "failed no-socket".
 rm -f "$DIR/tailscaled.pid" "$SOCK"
 
+# Android's netd sends fwmark 0x80000, the mark tailscaled puts on its own sockets, into the
+# `main` table, which has no default route; the daemon then fails every control request with
+# "network is unreachable" and never gets a node key. Point that mark at whichever table
+# currently carries the default route. Recomputed each wake because the phone moves between
+# mobile data and Wi-Fi.
+ROUTE_TABLE=$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* table \([A-Za-z0-9_.]*\).*/\1/p' | head -n 1)
+[ -n "$ROUTE_TABLE" ] || ROUTE_TABLE=main
+ip rule del pref 5200 2>/dev/null
+if ip rule add pref 5200 fwmark 0x80000/0xff0000 lookup "$ROUTE_TABLE" 2>/dev/null; then
+  log "routing rule: fwmark 0x80000 -> table $ROUTE_TABLE"
+else
+  log "could not install fwmark routing rule for table $ROUTE_TABLE"
+fi
+
 # Only flags the daemon itself accepts belong here. Netfilter is a `tailscale up` setting, not a
 # tailscaled one: passing it here makes tailscaled print usage and exit with
 # "flag provided but not defined: -netfilter-mode", which reads as "failed no-socket" later.
