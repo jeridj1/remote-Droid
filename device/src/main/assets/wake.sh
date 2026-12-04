@@ -67,12 +67,13 @@ fi
 # so tailscaled binds a fresh one instead of failing with "failed no-socket".
 rm -f "$DIR/tailscaled.pid" "$SOCK"
 
-# --netfilter-mode=off: tailscaled must not touch Android's firewall, which this script owns.
+# Only flags the daemon itself accepts belong here. Netfilter is a `tailscale up` setting, not a
+# tailscaled one: passing it here makes tailscaled print usage and exit with
+# "flag provided but not defined: -netfilter-mode", which reads as "failed no-socket" later.
 "$TSD" \
   --state="$DIR/tailscaled.state" \
   --socket="$SOCK" \
   --tun="$IFACE" \
-  --netfilter-mode=off \
   >> "$DIR/tailscaled.log" 2>&1 &
 echo $! > "$DIR/tailscaled.pid"
 log "tailscaled started pid $(cat "$DIR/tailscaled.pid")"
@@ -93,7 +94,8 @@ fi
 # `tailscale up` blocks indefinitely when the node needs an interactive login, so it runs in
 # the background and this script only waits for an address. A kill afterwards is safe: the
 # daemon, not the client, holds the node.
-set -- --socket="$SOCK" up --hostname="$HOST" --accept-dns=false
+# --netfilter-mode=off: tailscaled must not touch Android's firewall, which this script owns.
+set -- --socket="$SOCK" up --hostname="$HOST" --accept-dns=false --netfilter-mode=off
 if [ -r "$DIR/tailscale.authkey" ]; then
   set -- "$@" --authkey="$(cat "$DIR/tailscale.authkey")"
 fi

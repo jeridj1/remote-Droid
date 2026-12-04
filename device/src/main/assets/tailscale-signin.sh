@@ -52,11 +52,12 @@ fi
 # No daemon is running (checked above), so anything left over is stale: remove the socket
 # and pid so tailscaled binds a fresh one instead of failing on a dead one.
 rm -f "$DIR/tailscaled.pid" "$SOCK"
+# Netfilter is a `tailscale up` setting. tailscaled rejects it as an unknown flag, prints usage,
+# and exits, which then surfaces as a missing control socket.
 "$TSD" \
   --state="$DIR/tailscaled.state" \
   --socket="$SOCK" \
   --tun="$IFACE" \
-  --netfilter-mode=off \
   >> "$DIR/tailscaled.log" 2>&1 &
 echo $! > "$DIR/tailscaled.pid"
 i=0
@@ -75,7 +76,8 @@ fi
 IP=$("$TSC" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)
 if [ -z "$IP" ]; then
   echo pending > "$STATE"
-  "$TSC" --socket="$SOCK" up --hostname="$HOST" --accept-dns=false >> "$DIR/login.log" 2>&1 &
+  "$TSC" --socket="$SOCK" up --hostname="$HOST" --accept-dns=false --netfilter-mode=off \
+    >> "$DIR/login.log" 2>&1 &
   i=0
   while [ $i -lt "$TIMEOUT" ]; do
     IP=$("$TSC" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)
