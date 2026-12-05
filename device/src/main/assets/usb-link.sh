@@ -22,14 +22,21 @@ mkdir -p "$DIR" 2>/dev/null
 chmod 700 "$DIR" 2>/dev/null
 
 PREV=$(getprop sys.usb.config)
-[ -f "$DIR/usb.prev" ] || printf '%s\n' "$PREV" > "$DIR/usb.prev"
 log "usb functions were '$PREV'"
 
-if ! svc usb setFunctions rndis 2>/dev/null && ! svc usb setFunction rndis 2>/dev/null; then
-  log "could not switch the USB gadget to rndis"
-  echo "failed usb-function" > "$STATE"
-  echo "The phone refused to switch its USB mode to RNDIS."
-  exit 1
+# The boot-time tether script (rd-usb-tether.sh) keeps RNDIS attached permanently. When it
+# has already built the link, `svc usb setFunctions rndis` must not run: it relinks
+# configs/b.1/f2 back to adb, which tears the tether down and leaves the computer offline.
+if ip -4 addr show rndis0 2>/dev/null | grep -q 'inet '; then
+  log "rndis0 already up (permanent USB tether); leaving the gadget alone"
+else
+  [ -f "$DIR/usb.prev" ] || printf '%s\n' "$PREV" > "$DIR/usb.prev"
+  if ! svc usb setFunctions rndis 2>/dev/null && ! svc usb setFunction rndis 2>/dev/null; then
+    log "could not switch the USB gadget to rndis"
+    echo "failed usb-function" > "$STATE"
+    echo "The phone refused to switch its USB mode to RNDIS."
+    exit 1
+  fi
 fi
 
 # The tethering service configures the interface once the gadget reports RNDIS; give it a

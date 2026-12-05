@@ -37,9 +37,29 @@ log() { echo "$STAMP wake[$COUNTER] $*" >> "$LOG"; }
 mkdir -p "$DIR" 2>/dev/null
 chmod 700 "$DIR" 2>/dev/null
 
+# "Already running" has to mean a daemon that is actually signed in. A daemon left behind by
+# an abandoned sign-in attempt stays alive but logged out; treating that as a session made
+# every later wake exit as "duplicate wake ignored", so the phone looked dead while the
+# owner's texts were being accepted. Only a daemon with a tailnet address counts.
 if [ -f "$DIR/tailscaled.pid" ] && kill -0 "$(cat "$DIR/tailscaled.pid")" 2>/dev/null; then
-  log "session already running; duplicate wake ignored"
-  exit 0
+  if [ -x "$TSC" ] && [ -n "$("$TSC" --socket="$SOCK" ip -4 2>/dev/null | head -n 1)" ]; then
+    log "session already running; duplicate wake ignored"
+    exit 0
+  fi
+  OLD=$(cat "$DIR/tailscaled.pid")
+  log "stale tailscaled pid $OLD is alive but has no tailnet address; replacing it"
+  kill "$OLD" 2>/dev/null
+  n=0
+  while kill -0 "$OLD" 2>/dev/null && [ $n -lt 10 ]; do
+    sleep 1
+    n=$((n + 1))
+  done
+  kill -9 "$OLD" 2>/dev/null
+  # A `tailscale up` client still waiting on that daemon holds the abandoned login URL.
+  for p in $(ps -A -o PID,ARGS 2>/dev/null | awk '/remotedroid\/bin\/tailscale/ && / up / {print $1}'); do
+    kill "$p" 2>/dev/null
+  done
+  rm -f "$DIR/tailscaled.pid" "$SOCK"
 fi
 
 echo "waking" > "$STATE"
