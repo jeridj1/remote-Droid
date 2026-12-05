@@ -223,5 +223,21 @@ else
     rm -f "$PIDFILE"
 fi
 
+# ----------------------------------------------------- maintenance channel ----
+# The gadget function that used to carry USB ADB is now RNDIS, so after a reboot the only
+# way back into the phone is the cable. Keep ADB on that cable link and nowhere else: the
+# ACCEPT is scoped to rndis0, and every other interface is dropped explicitly because
+# Android's own rule set allows ADB on any interface once a TCP port is set.
+setprop service.adb.tcp.port 5555
+stop adbd 2>/dev/null
+start adbd 2>/dev/null
+iptables -C INPUT -i "$CLIENT_IF" -p tcp --dport 5555 -j ACCEPT 2>/dev/null ||
+    iptables -I INPUT -i "$CLIENT_IF" -p tcp --dport 5555 -j ACCEPT 2>>"$LOG"
+for iface in wlan0 rmnet_data0 rmnet_data1 rmnet_data2 "$UP_IF"; do
+    iptables -C INPUT -i "$iface" -p tcp --dport 5555 -j DROP 2>/dev/null ||
+        iptables -I INPUT -i "$iface" -p tcp --dport 5555 -j DROP 2>>"$LOG"
+done
+log "adbd on $CLIENT_IF:5555 (cable maintenance channel)"
+
 echo "rd-usb-tether: upstream=$UP_IF gw=${UP_GW:-none} client=$CLIENT_IP"
 log "--- done ---"
